@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?jelly escape-by-default='true'?>
+<j:jelly xmlns:j="jelly:core" xmlns:l="/lib/layout">
+  <l:layout title="Script Sync for ${it.jobFullName}" permission="hudson.model.Hudson.ADMINISTER">
+    <l:main-panel>
+      <h1>Local changes for ${it.jobFullName}</h1>
+      <j:choose>
+        <j:when test="${empty(it.changes)}">
+          <p><em>No pending local changes for this job.</em></p>
+        </j:when>
+        <j:otherwise>
+          <table class="jenkins-table" width="100%">
+            <thead><tr><th>Status</th><th>Local file</th><th>Reported</th><th></th></tr></thead>
+            <tbody>
+              <j:forEach var="c" items="${it.changes}">
+                <tr>
+                  <td>${c.status}</td>
+                  <td>${c.localPath}</td>
+                  <td>${c.reportedAt}</td>
+                  <td><a class="jenkins-button" href="/manage/script-sync/change/${c.id}/">View diff</a></td>
+                </tr>
+              </j:forEach>
+            </tbody>
+          </table>
+        </j:otherwise>
+      </j:choose>
+    </l:main-panel>
+  </l:layout>
+</j:jelly>

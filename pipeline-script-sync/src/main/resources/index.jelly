@@ -1,0 +1,6 @@
+<?jelly escape-by-default='true'?>
+<div>
+  Synchronizes pipeline scripts between local files and Jenkins: detects local
+  edits, reports diffs for review on the Jenkins UI, and pushes approved
+  changes back into pipeline jobs.
+</div>

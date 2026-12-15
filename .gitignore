@@ -1,0 +1,26 @@
+# Maven / Jenkins plugin build output
+target/
+**/target/
+
+# Local configuration and secrets
+watcher/config.json
+.env
+*.secret
+*.token
+
+# Local review notes (not published)
+review.md
+
+# IDE / editor / OS files
+.idea/
+.vscode/
+*.iml
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# Logs and temporary files
+*.log
+*.tmp
+tmp/

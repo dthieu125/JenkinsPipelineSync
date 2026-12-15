@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?jelly escape-by-default='true'?>
+<j:jelly xmlns:j="jelly:core" xmlns:l="/lib/layout">
+  <j:if test="${it.pendingCount > 0}">
+    <div class="script-sync-banner" style="background:#b4231f;color:#fff;padding:10px 16px;font-weight:600;text-align:center;">
+      <a href="${it.dashboardUrl}" style="color:#ffd9d7;text-decoration:underline;">
+        ${it.pendingCount} local pipeline script change(s) awaiting review — open Script Sync
+      </a>
+    </div>
+  </j:if>
+</j:jelly>

@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?jelly escape-by-default='true'?>
+<j:jelly xmlns:j="jelly:core" xmlns:l="/lib/layout">
+  <l:layout title="Script Sync" permission="hudson.model.Hudson.ADMINISTER">
+    <l:main-panel>
+      <h1>Script Sync</h1>
+      <p>
+        Local pipeline script changes reported by the watcher. Push applies the
+        proposed script to the Jenkins job; Dismiss drops the entry.
+      </p>
+
+      <j:choose>
+        <j:when test="${empty(store.list())}">
+          <p><em>No tracked changes. Edit a pipeline script locally with the watcher running to populate this list.</em></p>
+        </j:when>
+        <j:otherwise>
+          <table class="jenkins-table" width="100%">
+            <thead>
+              <tr>
+                <th>Job</th><th>Status</th><th>Reported</th><th>By</th><th>Local file</th><th></th>
+              </tr>
+            </thead>
+            <tbody>
+              <j:forEach var="c" items="${store.list()}">
+                <tr>
+                  <td><a href="${rootURL}/${c.jobFullName}/">${c.jobFullName}</a></td>
+                  <td>
+                    <j:choose>
+                      <j:when test="${c.status.name() == 'PENDING'}"><span style="color:#b4231f;font-weight:700;">PENDING</span></j:when>
+                      <j:when test="${c.status.name() == 'STALE'}"><span style="color:#b26a00;font-weight:700;">STALE</span></j:when>
+                      <j:otherwise>${c.status}</j:otherwise>
+                    </j:choose>
+                  </td>
+                  <td>${c.reportedAt}</td>
+                  <td>${c.reportedBy}</td>
+                  <td>${c.localPath}</td>
+                  <td>
+                    <a class="jenkins-button" href="change/${c.id}/">View diff</a>
+                  </td>
+                </tr>
+              </j:forEach>
+            </tbody>
+          </table>
+        </j:otherwise>
+      </j:choose>
+    </l:main-panel>
+  </l:layout>
+</j:jelly>
