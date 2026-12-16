@@ -1,8 +1,6 @@
 package io.jenkins.plugins.pipelinesync;
 
 import hudson.Plugin;
-import hudson.PluginWrapper;
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -15,6 +13,11 @@ import java.util.logging.Logger;
 /**
  * Root of the plugin: persists pending changes in the plugin config XML
  * (JENKINS_HOME/plugins/pipeline-script-sync.xml) and exposes lookup helpers.
+ *
+ * <p>Mutating methods only change the in-memory map; callers are responsible
+ * for calling {@link #save()} once per business operation so that a single
+ * request does not trigger multiple full XML writes. A failed save propagates
+ * as {@link java.io.IOException} instead of being silently swallowed.</p>
  */
 public class PluginImpl extends Plugin {
 
@@ -32,24 +35,30 @@ public class PluginImpl extends Plugin {
     }
 
     @Override
-    public void load() throws IOException {
+    public void load() throws java.io.IOException {
         super.load();
         if (changes == null) {
             changes = new LinkedHashMap<>();
         }
     }
 
-    public Map<String, PendingChange> getChanges() {
-        return changes;
+    /** Returns an immutable snapshot of all tracked changes. */
+    public synchronized Map<String, PendingChange> getChanges() {
+        return Collections.unmodifiableMap(new LinkedHashMap<>(changes));
     }
 
     public synchronized PendingChange get(String id) {
         return changes.get(id);
     }
 
-    public synchronized void put(PendingChange change) {
+    /** Adds or replaces a change in memory without writing the config XML. */
+    public synchronized void putNoSave(PendingChange change) {
         changes.put(change.getId(), change);
-        saveQuietly();
+    }
+
+    /** Removes a change from memory without writing the config XML. */
+    public synchronized boolean removeNoSave(String id) {
+        return changes.remove(id) != null;
     }
 
     public synchronized List<PendingChange> list() {
@@ -61,7 +70,7 @@ public class PluginImpl extends Plugin {
     public synchronized List<PendingChange> listForJob(String jobFullName) {
         List<PendingChange> result = new ArrayList<>();
         for (PendingChange c : changes.values()) {
-            if (c.getJobFullName().equals(jobFullName)) {
+            if (c.getJobFullName() != null && c.getJobFullName().equals(jobFullName)) {
                 result.add(c);
             }
         }
@@ -69,10 +78,32 @@ public class PluginImpl extends Plugin {
         return result;
     }
 
+    /** Changes that still require reviewer action (PENDING or STALE). */
+    public synchronized List<PendingChange> listActionableForJob(String jobFullName) {
+        List<PendingChange> result = new ArrayList<>();
+        for (PendingChange c : changes.values()) {
+            if (c.getJobFullName() != null && c.getJobFullName().equals(jobFullName) && isActionable(c)) {
+                result.add(c);
+            }
+        }
+        result.sort(Comparator.comparingLong(PendingChange::getReportedAt).reversed());
+        return result;
+    }
+
+    public synchronized int actionableCountForJob(String jobFullName) {
+        int count = 0;
+        for (PendingChange c : changes.values()) {
+            if (c.getJobFullName() != null && c.getJobFullName().equals(jobFullName) && isActionable(c)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
     public synchronized int pendingCount() {
         int count = 0;
         for (PendingChange c : changes.values()) {
-            if (c.getStatus() == ChangeStatus.PENDING || c.getStatus() == ChangeStatus.STALE) {
+            if (isActionable(c)) {
                 count++;
             }
         }
@@ -83,40 +114,75 @@ public class PluginImpl extends Plugin {
         return pendingCount() > 0;
     }
 
-    public synchronized void pruneOldEntries(long maxAgeMs) {
+    /**
+     * Removes expired APPLIED/DISMISSED entries from memory.
+     *
+     * @return true when the map was modified and needs to be saved.
+     */
+    public synchronized boolean pruneOldEntries(long maxAgeMs) {
         long cutoff = System.currentTimeMillis() - maxAgeMs;
         boolean modified = false;
         Iterator<PendingChange> it = changes.values().iterator();
         while (it.hasNext()) {
             PendingChange c = it.next();
-            boolean terminal = c.getStatus() == ChangeStatus.APPLIED || c.getStatus() == ChangeStatus.DISMISSED;
-            if (terminal && c.getUpdatedAt() < cutoff) {
+            if (isTerminal(c) && c.getUpdatedAt() < cutoff) {
                 it.remove();
                 modified = true;
             }
         }
-        if (modified) {
-            saveQuietly();
-        }
+        return modified;
     }
 
-    public synchronized void remove(String id) {
-        if (changes.remove(id) != null) {
-            saveQuietly();
+    /**
+     * Removes the oldest terminal entries until the map size is at most
+     * {@code maxSize}. Never removes actionable entries.
+     *
+     * @return true when the map was modified and needs to be saved.
+     */
+    public synchronized boolean trimTerminalToSize(int maxSize) {
+        boolean modified = false;
+        while (changes.size() > maxSize) {
+            PendingChange oldestTerminal = null;
+            for (PendingChange c : changes.values()) {
+                if (isTerminal(c)
+                        && (oldestTerminal == null || c.getReportedAt() < oldestTerminal.getReportedAt())) {
+                    oldestTerminal = c;
+                }
+            }
+            if (oldestTerminal == null) {
+                break;
+            }
+            changes.remove(oldestTerminal.getId());
+            modified = true;
         }
+        return modified;
     }
 
-    public synchronized void saveQuietly() {
-        try {
-            save();
-        } catch (IOException e) {
-            LOGGER.warning("Failed to save pipeline-script-sync state: " + e.getMessage());
+    /** Total number of characters currently held in stored script snapshots. */
+    public synchronized long totalScriptChars() {
+        long total = 0;
+        for (PendingChange c : changes.values()) {
+            if (c.getOldScript() != null) {
+                total += c.getOldScript().length();
+            }
+            if (c.getProposedScript() != null) {
+                total += c.getProposedScript().length();
+            }
         }
+        return total;
     }
 
     /** @return total number of tracked changes. */
     public synchronized int size() {
         return changes.size();
+    }
+
+    public static boolean isActionable(PendingChange c) {
+        return c.getStatus() == ChangeStatus.PENDING || c.getStatus() == ChangeStatus.STALE;
+    }
+
+    public static boolean isTerminal(PendingChange c) {
+        return c.getStatus() == ChangeStatus.APPLIED || c.getStatus() == ChangeStatus.DISMISSED;
     }
 
     public static PluginImpl get() {

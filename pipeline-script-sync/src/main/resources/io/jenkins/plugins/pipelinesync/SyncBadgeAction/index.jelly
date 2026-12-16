@@ -3,6 +3,7 @@
 <j:jelly xmlns:j="jelly:core" xmlns:l="/lib/layout">
   <l:layout title="Script Sync for ${it.jobFullName}" permission="hudson.model.Hudson.ADMINISTER">
     <l:main-panel>
+      <link rel="stylesheet" href="${rootURL}/plugin/pipeline-script-sync/css/script-sync.css" />
       <h1>Local changes for ${it.jobFullName}</h1>
       <j:choose>
         <j:when test="${empty(it.changes)}">
@@ -14,10 +15,10 @@
             <tbody>
               <j:forEach var="c" items="${it.changes}">
                 <tr>
-                  <td>${c.status}</td>
-                  <td>${c.localPath}</td>
-                  <td>${c.reportedAt}</td>
-                  <td><a class="jenkins-button" href="/manage/script-sync/change/${c.id}/">View diff</a></td>
+                  <td><span class="script-sync-status script-sync-status-${c.status.name().toLowerCase()}">${c.status}</span></td>
+                  <td><code>${c.localPath}</code></td>
+                  <td>${it.formatTime(c.reportedAt)}</td>
+                  <td><a class="jenkins-button" href="${rootURL}/manage/script-sync/change/${c.id}/">View diff</a></td>
                 </tr>
               </j:forEach>
             </tbody>

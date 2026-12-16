@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?jelly escape-by-default='true'?>
+<j:jelly xmlns:j="jelly:core" xmlns:l="/lib/layout" xmlns:f="/lib/form">
+  <l:layout title="Script Sync - ${it.change.jobFullName}" permission="hudson.model.Hudson.ADMINISTER">
+    <l:main-panel>
+      <link rel="stylesheet" href="${rootURL}/plugin/pipeline-script-sync/css/script-sync.css" />
+      <h1>Change for job: ${it.change.jobFullName}</h1>
+      <j:if test="${it.result != ''}">
+        <div class="script-sync-alert script-sync-alert-${it.result.toLowerCase()}">
+          <strong>${it.result}</strong> ${it.resultMessage}
+        </div>
+      </j:if>
+      <p>
+        Status: <span class="script-sync-status script-sync-status-${it.change.status.name().toLowerCase()}">${it.change.status}</span> &#183;
+        Reported by <strong>${it.change.reportedBy}</strong> at ${it.formatTime(it.change.reportedAt)} &#183;
+        Local file: <code>${it.change.localPath}</code>
+      </p>
+      <j:if test="${not it.actionable}">
+        <p><em>This change is no longer actionable. Push/Dismiss buttons are disabled.</em></p>
+      </j:if>
+
+      <h2>Side-by-side diff</h2>
+      <table class="script-sync-diff" width="100%">
+        <thead>
+          <tr><th>Jenkins</th><th>Local (proposed)</th></tr>
+        </thead>
+        <tbody>
+          <j:forEach var="row" items="${it.sideBySide}">
+            <tr class="${row.cssClass}">
+              <td>
+                <j:forEach var="seg" items="${row.oldSegments}">
+                  <j:choose>
+                    <j:when test="${seg.changed}"><span class="diff-del">${seg.text}</span></j:when>
+                    <j:otherwise>${seg.text}</j:otherwise>
+                  </j:choose>
+                </j:forEach>
+              </td>
+              <td>
+                <j:forEach var="seg" items="${row.newSegments}">
+                  <j:choose>
+                    <j:when test="${seg.changed}"><span class="diff-add">${seg.text}</span></j:when>
+                    <j:otherwise>${seg.text}</j:otherwise>
+                  </j:choose>
+                </j:forEach>
+              </td>
+            </tr>
+          </j:forEach>
+        </tbody>
+      </table>
+
+      <h2>Unified diff</h2>
+      <pre class="script-sync-unified">${it.unified}</pre>
+
+      <div class="script-sync-actions">
+        <j:if test="${it.actionable}">
+          <f:form method="post" action="push" name="push" class="script-sync-inline-form">
+            <input type="hidden" name="${h.getCrumbRequestField()}" value="${h.getCrumb(request)}" />
+            <button type="submit" class="jenkins-button jenkins-button--primary"
+                    onclick="return confirm('Push this script to Jenkins?');">Push to Jenkins</button>
+          </f:form>
+          <f:form method="post" action="dismiss" name="dismiss" class="script-sync-inline-form">
+            <input type="hidden" name="${h.getCrumbRequestField()}" value="${h.getCrumb(request)}" />
+            <button type="submit" class="jenkins-button"
+                    onclick="return confirm('Dismiss this change? The local file will not be modified.');">Dismiss</button>
+          </f:form>
+        </j:if>
+        <a class="jenkins-button" href="${rootURL}/manage/script-sync/">Back to list</a>
+      </div>
+    </l:main-panel>
+  </l:layout>
+</j:jelly>

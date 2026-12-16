@@ -1,7 +1,5 @@
 package io.jenkins.plugins.pipelinesync;
 
-import hudson.Util;
-
 /**
  * A single pending local-file change reported by the local watcher.
  * Persisted via XStream; must keep a no-argument constructor.
@@ -38,7 +36,7 @@ public class PendingChange {
 
     public PendingChange(String jobFullName, String localPath, String baseHash, String proposedHash,
                          String oldScript, String proposedScript, String reportedBy, String note) {
-        this.id = Util.getDigestOf(jobFullName + "|" + System.nanoTime() + "|" + Math.random()).substring(0, 12);
+        this.id = java.util.UUID.randomUUID().toString();
         this.jobFullName = jobFullName;
         this.localPath = localPath;
         this.baseHash = baseHash;

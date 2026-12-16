@@ -2,9 +2,22 @@ package io.jenkins.plugins.pipelinesync;
 
 import hudson.Extension;
 import hudson.model.ManagementLink;
+import java.io.IOException;
+import java.io.UnsupportedEncodingException;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 import jenkins.model.Jenkins;
+import net.sf.json.JSONObject;
+import org.kohsuke.stapler.Stapler;
 import org.kohsuke.stapler.StaplerRequest;
 import org.kohsuke.stapler.StaplerResponse;
+import org.kohsuke.stapler.verb.POST;
 
 /**
  * "Manage Jenkins > Script Sync" dashboard listing every tracked change with
@@ -14,6 +27,8 @@ import org.kohsuke.stapler.StaplerResponse;
 public class SyncDashboard extends ManagementLink {
 
     public static final String URL = "script-sync";
+    private static final DateTimeFormatter TIME_FORMAT =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.ROOT);
 
     @Override
     public String getUrlName() {
@@ -32,7 +47,7 @@ public class SyncDashboard extends ManagementLink {
 
     @Override
     public String getIconFileName() {
-        return "symbol-logo.svg plugin-pipeline-script-sync";
+        return "symbol-refresh";
     }
 
     @Override
@@ -49,21 +64,150 @@ public class SyncDashboard extends ManagementLink {
         return PluginImpl.get();
     }
 
-    /** Serves /manage/script-sync/change/<id>/ — the diff detail page for one change. */
-    public ChangeDetail getChange(String id) {
-        PluginImpl store = PluginImpl.get();
-        PendingChange c = store == null ? null : store.get(id);
-        return c == null ? null : new ChangeDetail(c);
+    public static String formatTimestamp(long epochMillis) {
+        return TIME_FORMAT.format(Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault()));
     }
 
-    public void doPrune(StaplerRequest req, StaplerResponse rsp) throws Exception {
+    /** Instance wrapper so Jelly can render timestamps without static EL calls. */
+    public String formatTime(long epochMillis) {
+        return formatTimestamp(epochMillis);
+    }
+
+    /** Builds the relative Jenkins job URL with every path segment encoded. */
+    public static String jobPath(String jobFullName) {
+        if (jobFullName == null || jobFullName.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String segment : jobFullName.split("/")) {
+            if (segment.isEmpty()) {
+                continue;
+            }
+            String encoded;
+            try {
+                encoded = URLEncoder.encode(segment, StandardCharsets.UTF_8.name()).replace("+", "%20");
+            } catch (UnsupportedEncodingException e) {
+                encoded = segment;
+            }
+            sb.append("job/").append(encoded).append('/');
+        }
+        return sb.toString();
+    }
+
+    public String getJobUrl(PendingChange change) {
+        return jobPath(change.getJobFullName());
+    }
+
+    public String getFilter() {
+        StaplerRequest req = Stapler.getCurrentRequest();
+        String status = req == null ? null : req.getParameter("status");
+        if (status == null || status.trim().isEmpty()) {
+            return "ALL";
+        }
+        String upper = status.trim().toUpperCase(Locale.ROOT);
+        switch (upper) {
+            case "PENDING":
+            case "STALE":
+            case "APPLIED":
+            case "DISMISSED":
+                return upper;
+            default:
+                return "ALL";
+        }
+    }
+
+    /** Changes to display, optionally filtered by ?status=PENDING|STALE|APPLIED|DISMISSED. */
+    public List<PendingChange> getChanges() {
+        PluginImpl store = PluginImpl.get();
+        if (store == null) {
+            return java.util.Collections.emptyList();
+        }
+        String filter = getFilter();
+        if ("ALL".equals(filter)) {
+            return store.list();
+        }
+        List<PendingChange> result = new ArrayList<>();
+        for (PendingChange c : store.list()) {
+            if (filter.equals(c.getStatus().name())) {
+                result.add(c);
+            }
+        }
+        return result;
+    }
+
+    public int getTotalCount() {
+        PluginImpl store = PluginImpl.get();
+        return store == null ? 0 : store.size();
+    }
+
+    public int getActionableCount() {
+        PluginImpl store = PluginImpl.get();
+        return store == null ? 0 : store.pendingCount();
+    }
+
+    public String getResult() {
+        StaplerRequest req = Stapler.getCurrentRequest();
+        String result = req == null ? null : req.getParameter("result");
+        return result == null ? "" : result;
+    }
+
+    public String getResultMessage() {
+        StaplerRequest req = Stapler.getCurrentRequest();
+        String message = req == null ? null : req.getParameter("message");
+        return message == null ? "" : message;
+    }
+
+    /** Routes /manage/script-sync/change/&lt;id&gt;/ to the diff detail page for one change. */
+    public Object getDynamic(String token) {
+        if ("change".equals(token)) {
+            return new ChangeCollection();
+        }
+        return null;
+    }
+
+
+    /** Holder object that resolves /manage/script-sync/change/&lt;id&gt;/ by change id. */
+    public static class ChangeCollection {
+        public ChangeDetail getDynamic(String id) {
+            PluginImpl store = PluginImpl.get();
+            PendingChange c = store == null ? null : store.get(id);
+            return c == null ? null : new ChangeDetail(c);
+        }
+    }
+
+    @POST
+    public void doPrune(StaplerRequest req, StaplerResponse rsp) throws IOException {
         SyncService.checkAdminPermission();
         PluginImpl store = PluginImpl.get();
+        String result = "NOTHING";
+        String message = "No expired entries to prune.";
         if (store != null) {
-            store.pruneOldEntries(SyncService.TERMINAL_RETENTION_MS);
-            store.saveQuietly();
+            try {
+                if (store.pruneOldEntries(SyncService.TERMINAL_RETENTION_MS)) {
+                    store.save();
+                    result = "PRUNED";
+                    message = "Expired terminal entries removed.";
+                }
+            } catch (IOException e) {
+                result = "ERROR";
+                message = "Failed to prune: " + e.getMessage();
+            }
         }
-        rsp.sendRedirect2(req.getContextPath() + "/manage/" + URL + "/");
+        redirect(rsp, req.getContextPath() + "/manage/" + URL + "/", result, message);
+    }
+
+    private static void redirect(StaplerResponse rsp, String baseUrl, String result, String message)
+            throws IOException {
+        String url = baseUrl + "?result=" + encode(result) + "&message=" + encode(message);
+        rsp.sendRedirect2(url);
+    }
+
+    private static String encode(String value) {
+        try {
+            return URLEncoder.encode(value == null ? "" : value, StandardCharsets.UTF_8.name());
+        } catch (UnsupportedEncodingException e) {
+            return "";
+        }
     }
 
     /** View model for changeDetail.jelly. */
@@ -79,9 +223,49 @@ public class SyncDashboard extends ManagementLink {
             return change;
         }
 
+        public boolean isActionable() {
+            return PluginImpl.isActionable(change);
+        }
+
+        public List<DiffService.SideBySideRow> getSideBySide() {
+            return DiffService.sideBySide(change.getOldScript(), change.getProposedScript());
+        }
+
+        public String formatTime(long epochMillis) {
+            return formatTimestamp(epochMillis);
+        }
+
         public String getUnified() {
             return String.join("\n", DiffService.unifiedDiff(
                     change.getOldScript(), change.getProposedScript(), 3));
+        }
+
+        public String getResult() {
+            StaplerRequest req = Stapler.getCurrentRequest();
+            String result = req == null ? null : req.getParameter("result");
+            return result == null ? "" : result;
+        }
+
+        public String getResultMessage() {
+            StaplerRequest req = Stapler.getCurrentRequest();
+            String message = req == null ? null : req.getParameter("message");
+            return message == null ? "" : message;
+        }
+
+        @POST
+        public void doPush(StaplerRequest req, StaplerResponse rsp) throws IOException {
+            SyncService.checkAdminPermission();
+            JSONObject result = SyncService.push(change.getId());
+            String detailUrl = req.getContextPath() + "/manage/" + URL + "/change/" + change.getId() + "/";
+            redirect(rsp, detailUrl, result.optString("status"), result.optString("message"));
+        }
+
+        @POST
+        public void doDismiss(StaplerRequest req, StaplerResponse rsp) throws IOException {
+            SyncService.checkAdminPermission();
+            JSONObject result = SyncService.dismiss(change.getId());
+            String detailUrl = req.getContextPath() + "/manage/" + URL + "/change/" + change.getId() + "/";
+            redirect(rsp, detailUrl, result.optString("status"), result.optString("message"));
         }
     }
 }

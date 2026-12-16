@@ -1,5 +1,5 @@
 {
-  "JenkinsUrl": "http://localhost:8080",
+  "JenkinsUrl": "http://localhost:8080/jenkins",
   "UserId": "admin",
   "ApiTokenEnv": "JENKINS_API_TOKEN",
   "WatchFolder": "C:\\work\\pipeline-scripts",

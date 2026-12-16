@@ -3,8 +3,9 @@
   Builds the Pipeline Script Sync Jenkins plugin (.hpi).
 
 .DESCRIPTION
-  Runs Maven package inside pipeline-script-sync/ and copies the resulting
-  pipeline-script-sync.hpi to dist/ so it can be installed directly on Jenkins.
+  Runs Maven package inside pipeline-script-sync/ and copies the versioned
+  pipeline-script-sync-<version>.hpi to dist/ so it can be installed directly
+  on Jenkins.
 
   Requirements:
     - JDK 17+ (JAVA_HOME or java on PATH)
@@ -45,6 +46,17 @@ if (-not (Test-Path -LiteralPath $pom)) {
     throw "Cannot find $pom"
 }
 
+# Resolve the plugin version from pom.xml (supports ${changelist} property).
+[xml]$pomXml = Get-Content -LiteralPath $pom -Raw
+$pluginVersion = [string]$pomXml.project.version
+if ($pluginVersion -match '^\$\{(.+)\}$') {
+    $propName = $Matches[1]
+    $pluginVersion = [string]$pomXml.project.properties.$propName
+}
+if (-not $pluginVersion -or $pluginVersion -match '^\$\{') {
+    throw "Could not resolve plugin version from $pom"
+}
+
 $needsTool = (-not (Get-Command java -ErrorAction SilentlyContinue)) -or
              (-not (Get-Command mvn -ErrorAction SilentlyContinue))
 $envScript = Join-Path $env:USERPROFILE 'tools\env.ps1'
@@ -71,22 +83,30 @@ if ($SkipTests) {
     $mvnArgs += '-DskipTests'
 }
 
-Write-Host "Building pipeline-script-sync with Maven..."
+Write-Host "Building pipeline-script-sync $pluginVersion with Maven..."
+Write-Host ("  version : {0}" -f $pluginVersion)
 Write-Host ("  java : {0}" -f $java.Source)
 Write-Host ("  mvn  : {0}" -f $mvn.Source)
 Write-Host ("  args : {0}" -f ($mvnArgs -join ' '))
 
 Push-Location $pluginDir
+$previousErrorAction = $ErrorActionPreference
 try {
+    # Windows PowerShell 5.1 can turn Maven's stderr warnings into terminating
+    # NativeCommandError under ErrorActionPreference=Stop; let Maven exit code
+    # decide success instead.
+    $ErrorActionPreference = 'Continue'
     & $mvn.Source @mvnArgs
-    if ($LASTEXITCODE -ne 0) {
-        throw "Maven build failed with exit code $LASTEXITCODE"
-    }
+    $mvnExitCode = $LASTEXITCODE
 } finally {
+    $ErrorActionPreference = $previousErrorAction
     Pop-Location
 }
+if ($mvnExitCode -ne 0) {
+    throw "Maven build failed with exit code $mvnExitCode"
+}
 
-$hpi = Join-Path $pluginDir 'target\pipeline-script-sync.hpi'
+$hpi = Join-Path $pluginDir ("target\pipeline-script-sync-{0}.hpi" -f $pluginVersion)
 if (-not (Test-Path -LiteralPath $hpi)) {
     throw "Build finished but $hpi was not found."
 }
@@ -97,7 +117,8 @@ Write-Host "Build succeeded: $hpi"
 if (-not $NoDist) {
     $distDir = Join-Path $root 'dist'
     New-Item -ItemType Directory -Force -Path $distDir | Out-Null
-    $distHpi = Join-Path $distDir 'pipeline-script-sync.hpi'
+    $distHpi = Join-Path $distDir ("pipeline-script-sync-{0}.hpi" -f $pluginVersion)
     Copy-Item -LiteralPath $hpi -Destination $distHpi -Force
     Write-Host "Copied to:       $distHpi"
+    Write-Host "Version:         $pluginVersion"
 }

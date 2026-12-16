@@ -1,8 +1,10 @@
 package io.jenkins.plugins.pipelinesync;
 
-import hudson.Util;
 import hudson.model.User;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.List;
 import java.util.logging.Logger;
 import jenkins.model.Jenkins;
@@ -16,6 +18,10 @@ import org.jenkinsci.plugins.workflow.job.WorkflowJob;
 /**
  * Business logic shared by the REST API and the web UI. Every mutating entry
  * point verifies that the current user has Jenkins.ADMINISTER.
+ *
+ * <p>All read-modify-write sequences are serialized by {@link #MUTATION_LOCK}
+ * so that concurrent report/push/dismiss requests cannot create duplicates or
+ * overwrite each other's state.</p>
  */
 public final class SyncService {
 
@@ -23,10 +29,22 @@ public final class SyncService {
 
     /** Refuse scripts larger than 1 MB. */
     public static final int MAX_SCRIPT_LENGTH = 1024 * 1024;
+    /** Maximum length of a job full name. */
+    public static final int MAX_JOB_NAME_LENGTH = 256;
+    /** Maximum stored length of the local path metadata. */
+    public static final int MAX_LOCAL_PATH_LENGTH = 2048;
+    /** Maximum stored length of the free-form note metadata. */
+    public static final int MAX_NOTE_LENGTH = 4000;
+    /** Maximum size of an incoming JSON request body (2 MB). */
+    public static final int MAX_REQUEST_BODY_BYTES = 2 * 1024 * 1024;
+    /** Safety cap for all stored script snapshots (characters, roughly bytes for ASCII). */
+    public static final long MAX_TOTAL_SCRIPT_CHARS = 64L * 1024 * 1024;
     /** How long APPLIED/DISMISSED entries are kept for auditing. */
     public static final long TERMINAL_RETENTION_MS = 7L * 24 * 60 * 60 * 1000;
     /** Hard cap of tracked changes to keep the config XML small. */
     public static final int MAX_TRACKED_CHANGES = 500;
+
+    private static final Object MUTATION_LOCK = new Object();
 
     private SyncService() {
     }
@@ -54,6 +72,24 @@ public final class SyncService {
         return null;
     }
 
+    /**
+     * SHA-256 lowercase hex over UTF-8 bytes, matching the PowerShell watcher.
+     * (hudson.Util.getDigestOf uses MD5 and must not be used for conflict hashes.)
+     */
+    public static String scriptHash(String text) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] hash = digest.digest((text == null ? "" : text).getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(hash.length * 2);
+            for (byte b : hash) {
+                sb.append(String.format("%02x", b));
+            }
+            return sb.toString();
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 not available", e);
+        }
+    }
+
     public static String definitionType(WorkflowJob job) {
         FlowDefinition def = job.getDefinition();
         if (def instanceof CpsFlowDefinition) {
@@ -73,13 +109,61 @@ public final class SyncService {
     public static JSONObject describeJob(WorkflowJob job) {
         String script = currentScript(job);
         PluginImpl store = PluginImpl.get();
-        int pending = store == null ? 0 : store.listForJob(job.getFullName()).size();
+        List<PendingChange> actionable = store == null
+                ? java.util.Collections.emptyList()
+                : store.listActionableForJob(job.getFullName());
+        JSONArray changes = new JSONArray();
+        for (PendingChange c : actionable) {
+            changes.add(new JSONObject()
+                    .element("id", c.getId())
+                    .element("status", c.getStatus().name())
+                    .element("proposedHash", c.getProposedHash())
+                    .element("baseHash", c.getBaseHash()));
+        }
         return new JSONObject()
                 .element("name", job.getFullName())
-                .element("url", Jenkins.get().getRootUrl() + job.getUrl())
+                .element("url", rootUrl() + job.getUrl())
                 .element("definitionType", definitionType(job))
-                .element("scriptHash", script == null ? "" : Util.getDigestOf(script))
-                .element("pendingChanges", pending);
+                .element("scriptHash", script == null ? "" : scriptHash(script))
+                .element("pendingChanges", actionable.size())
+                .element("actionableChanges", changes);
+    }
+
+    private static String rootUrl() {
+        String root = null;
+        try {
+            root = Jenkins.get().getRootUrlFromRequest();
+        } catch (RuntimeException ignored) {
+            // Called outside a request handling thread (e.g. from tests or background work).
+        }
+        if (root == null) {
+            root = Jenkins.get().getRootUrl();
+        }
+        if (root == null) {
+            return "/";
+        }
+        return root.endsWith("/") ? root : root + "/";
+    }
+
+    /**
+     * Validates the common job/script input for report and direct push.
+     *
+     * @return an error result, or null when the input is valid.
+     */
+    private static JSONObject validateJobAndScript(String jobFullName, String script) {
+        if (jobFullName == null || jobFullName.trim().isEmpty() || script == null || script.isEmpty()) {
+            return error("ERROR", "jobFullName and script are required");
+        }
+        if (jobFullName.trim().length() > MAX_JOB_NAME_LENGTH) {
+            return error("ERROR", "jobFullName exceeds " + MAX_JOB_NAME_LENGTH + " characters");
+        }
+        if (script.trim().isEmpty()) {
+            return error("ERROR", "script must not be blank");
+        }
+        if (script.length() > MAX_SCRIPT_LENGTH) {
+            return error("TOO_LARGE", "script exceeds " + MAX_SCRIPT_LENGTH + " characters");
+        }
+        return null;
     }
 
     /**
@@ -89,149 +173,237 @@ public final class SyncService {
     public static JSONObject report(String jobFullName, String proposedScript, String localPath,
                                     String note, String reporterId) {
         checkAdminPermission();
-        JSONObject result = new JSONObject();
-        if (jobFullName == null || proposedScript == null || proposedScript.isEmpty()) {
-            return result.element("status", "ERROR").element("message", "jobFullName and script are required");
+        JSONObject invalid = validateJobAndScript(jobFullName, proposedScript);
+        if (invalid != null) {
+            return invalid;
         }
-        if (proposedScript.length() > MAX_SCRIPT_LENGTH) {
-            return result.element("status", "TOO_LARGE")
-                    .element("message", "script exceeds " + MAX_SCRIPT_LENGTH + " characters");
-        }
-        WorkflowJob job = findJob(jobFullName);
-        if (job == null) {
-            return result.element("status", "JOB_NOT_FOUND")
-                    .element("message", "no pipeline job named " + jobFullName);
-        }
-        String current = currentScript(job);
-        if (current == null) {
-            return result.element("status", "UNSUPPORTED")
-                    .element("message", "job script is not inline (definitionType=" + definitionType(job) + ")");
-        }
-        PluginImpl store = PluginImpl.get();
-        if (store == null) {
-            return result.element("status", "ERROR").element("message", "plugin not ready");
-        }
-        String currentHash = Util.getDigestOf(current);
-        String proposedHash = Util.getDigestOf(proposedScript);
-        if (currentHash.equals(proposedHash)) {
+        synchronized (MUTATION_LOCK) {
+            JSONObject result = new JSONObject();
+            WorkflowJob job = findJob(jobFullName);
+            if (job == null) {
+                return result.element("status", "JOB_NOT_FOUND")
+                        .element("message", "no pipeline job named " + jobFullName);
+            }
+            String current = currentScript(job);
+            if (current == null) {
+                return result.element("status", "UNSUPPORTED")
+                        .element("message", "job script is not inline (definitionType=" + definitionType(job) + ")");
+            }
+            PluginImpl store = PluginImpl.get();
+            if (store == null) {
+                return result.element("status", "ERROR").element("message", "plugin not ready");
+            }
+            String currentHash = scriptHash(current);
+            String proposedHash = scriptHash(proposedScript);
+            if (currentHash.equals(proposedHash)) {
+                boolean modified = false;
+                for (PendingChange c : store.listForJob(job.getFullName())) {
+                    if (PluginImpl.isActionable(c) && proposedHash.equals(c.getProposedHash())) {
+                        markTerminal(c, ChangeStatus.APPLIED);
+                        store.putNoSave(c);
+                        modified = true;
+                    }
+                }
+                if (modified) {
+                    try {
+                        store.save();
+                    } catch (IOException e) {
+                        return result.element("status", "ERROR")
+                                .element("message", "failed to persist state: " + e.getMessage());
+                    }
+                }
+                return result.element("status", "UNCHANGED").element("jobFullName", job.getFullName());
+            }
+            PendingChange change = null;
             for (PendingChange c : store.listForJob(job.getFullName())) {
-                if (isActionable(c) && proposedHash.equals(c.getProposedHash())) {
-                    c.setStatus(ChangeStatus.APPLIED);
-                    store.put(c);
+                if (PluginImpl.isActionable(c) && proposedHash.equals(c.getProposedHash())) {
+                    change = c;
+                    break;
                 }
             }
-            return result.element("status", "UNCHANGED").element("jobFullName", job.getFullName());
-        }
-        PendingChange change = null;
-        for (PendingChange c : store.listForJob(job.getFullName())) {
-            if (isActionable(c) && proposedHash.equals(c.getProposedHash())) {
-                change = c;
-                break;
+            boolean created = change == null;
+            boolean rebased = false;
+            store.pruneOldEntries(TERMINAL_RETENTION_MS);
+            store.trimTerminalToSize(MAX_TRACKED_CHANGES - (created ? 1 : 0));
+            if (created) {
+                if (store.size() >= MAX_TRACKED_CHANGES) {
+                    return result.element("status", "LIMIT_REACHED")
+                            .element("message", "too many tracked changes (limit " + MAX_TRACKED_CHANGES
+                                    + "); resolve or dismiss pending changes first");
+                }
+                long addedChars = (long) current.length() + (long) proposedScript.length();
+                if (store.totalScriptChars() + addedChars > MAX_TOTAL_SCRIPT_CHARS) {
+                    return result.element("status", "TOO_LARGE")
+                            .element("message", "stored script snapshots exceed the plugin storage limit");
+                }
+                change = new PendingChange(job.getFullName(), truncate(localPath, MAX_LOCAL_PATH_LENGTH),
+                        currentHash, proposedHash, current, proposedScript, reporterId,
+                        truncate(note, MAX_NOTE_LENGTH));
+            } else {
+                rebased = change.getStatus() == ChangeStatus.STALE;
+                change.setLocalPath(truncate(localPath, MAX_LOCAL_PATH_LENGTH));
+                change.setNote(truncate(note, MAX_NOTE_LENGTH));
+                change.setReportedBy(reporterId);
+                change.setOldScript(current);
+                change.setBaseHash(currentHash);
+                change.setProposedScript(proposedScript);
+                change.setReportedAt(System.currentTimeMillis());
+                change.setStatus(ChangeStatus.PENDING);
             }
+            store.putNoSave(change);
+            try {
+                store.save();
+            } catch (IOException e) {
+                if (created) {
+                    store.removeNoSave(change.getId());
+                }
+                return result.element("status", "ERROR")
+                        .element("message", "failed to persist state: " + e.getMessage());
+            }
+            JSONArray diff = toJsonLines(DiffService.unifiedDiff(current, proposedScript, 3));
+            String changeId = change.getId();
+            LOGGER.info(() -> "Script Sync: user=" + reporterId + " reported change " + changeId
+                    + " for job " + job.getFullName() + " base=" + currentHash + " proposed=" + proposedHash);
+            return result.element("status", "REPORTED").element("id", changeId)
+                    .element("jobFullName", job.getFullName()).element("created", created)
+                    .element("rebased", rebased)
+                    .element("baseHash", currentHash).element("proposedHash", proposedHash)
+                    .element("unifiedDiff", diff);
         }
-        boolean created = change == null;
-        if (created) {
-            change = new PendingChange(job.getFullName(), localPath, currentHash, proposedHash,
-                    current, proposedScript, reporterId, note);
-        } else {
-            change.setLocalPath(localPath);
-            change.setNote(note);
-            change.setReportedBy(reporterId);
-            change.setOldScript(current);
-            change.setBaseHash(currentHash);
-            change.setStatus(ChangeStatus.PENDING);
-        }
-        store.put(change);
-        store.pruneOldEntries(TERMINAL_RETENTION_MS);
-        trimToCap(store);
-        JSONArray diff = toJsonLines(DiffService.unifiedDiff(current, proposedScript, 3));
-        return result.element("status", "REPORTED").element("id", change.getId())
-                .element("jobFullName", job.getFullName()).element("created", created)
-                .element("baseHash", currentHash).element("proposedHash", proposedHash)
-                .element("unifiedDiff", diff);
     }
 
     /** Applies a pending change after verifying the Jenkins script is still at the reported base revision. */
     public static JSONObject push(String changeId) {
         checkAdminPermission();
-        JSONObject result = new JSONObject();
-        PluginImpl store = PluginImpl.get();
-        PendingChange change = store == null ? null : store.get(changeId);
-        if (change == null) {
-            return result.element("status", "NOT_FOUND").element("message", "unknown change id " + changeId);
+        synchronized (MUTATION_LOCK) {
+            JSONObject result = new JSONObject();
+            PluginImpl store = PluginImpl.get();
+            PendingChange change = store == null ? null : store.get(changeId);
+            if (change == null) {
+                return result.element("status", "NOT_FOUND").element("message", "unknown change id " + changeId);
+            }
+            result.element("id", change.getId());
+            if (!PluginImpl.isActionable(change)) {
+                return result.element("status", "NOT_ACTIONABLE")
+                        .element("message", "change is already " + change.getStatus());
+            }
+            WorkflowJob job = findJob(change.getJobFullName());
+            if (job == null) {
+                return result.element("status", "JOB_NOT_FOUND").element("message", "job no longer exists");
+            }
+            String current = currentScript(job);
+            if (current == null) {
+                return result.element("status", "UNSUPPORTED").element("message", "job script is not inline");
+            }
+            String currentHash = scriptHash(current);
+            if (!currentHash.equals(change.getBaseHash())) {
+                change.setOldScript(current);
+                change.setBaseHash(currentHash);
+                change.setStatus(ChangeStatus.STALE);
+                store.putNoSave(change);
+                try {
+                    store.save();
+                } catch (IOException e) {
+                    return result.element("status", "ERROR")
+                            .element("message", "failed to persist state: " + e.getMessage());
+                }
+                JSONArray diff = toJsonLines(DiffService.unifiedDiff(current, change.getProposedScript(), 3));
+                return result.element("status", "STALE").element("jobFullName", job.getFullName())
+                        .element("message", "Jenkins-side script changed since the change was reported")
+                        .element("unifiedDiff", diff);
+            }
+            String oldHash = change.getBaseHash();
+            String newHash = change.getProposedHash();
+            try {
+                applyScript(job, change.getProposedScript());
+            } catch (IOException e) {
+                return result.element("status", "ERROR").element("message", e.getMessage());
+            }
+            markTerminal(change, ChangeStatus.APPLIED);
+            store.putNoSave(change);
+            try {
+                store.save();
+            } catch (IOException e) {
+                return result.element("status", "ERROR")
+                        .element("message", "script applied but failed to persist state: " + e.getMessage());
+            }
+            LOGGER.info(() -> "Script Sync: user=" + currentUserId() + " pushed change " + change.getId()
+                    + " to job " + job.getFullName() + " old=" + oldHash + " new=" + newHash);
+            return result.element("status", "APPLIED").element("jobFullName", job.getFullName());
         }
-        result.element("id", change.getId());
-        WorkflowJob job = findJob(change.getJobFullName());
-        if (job == null) {
-            return result.element("status", "JOB_NOT_FOUND").element("message", "job no longer exists");
-        }
-        String current = currentScript(job);
-        if (current == null) {
-            return result.element("status", "UNSUPPORTED").element("message", "job script is not inline");
-        }
-        String currentHash = Util.getDigestOf(current);
-        if (!currentHash.equals(change.getBaseHash())) {
-            change.setOldScript(current);
-            change.setBaseHash(currentHash);
-            change.setStatus(ChangeStatus.STALE);
-            store.put(change);
-            JSONArray diff = toJsonLines(DiffService.unifiedDiff(current, change.getProposedScript(), 3));
-            return result.element("status", "STALE").element("jobFullName", job.getFullName())
-                    .element("message", "Jenkins-side script changed since the change was reported")
-                    .element("unifiedDiff", diff);
-        }
-        try {
-            applyScript(job, change.getProposedScript());
-        } catch (IOException e) {
-            return result.element("status", "ERROR").element("message", e.getMessage());
-        }
-        change.setStatus(ChangeStatus.APPLIED);
-        store.put(change);
-        return result.element("status", "APPLIED").element("jobFullName", job.getFullName());
     }
 
     /** Direct push: overwrites the Jenkins script with the given content (watcher two-way sync). */
     public static JSONObject pushScript(String jobFullName, String script) {
         checkAdminPermission();
-        JSONObject result = new JSONObject();
-        if (jobFullName == null || script == null) {
-            return result.element("status", "ERROR").element("message", "jobFullName and script are required");
+        JSONObject invalid = validateJobAndScript(jobFullName, script);
+        if (invalid != null) {
+            return invalid;
         }
-        WorkflowJob job = findJob(jobFullName);
-        if (job == null) {
-            return result.element("status", "JOB_NOT_FOUND")
-                    .element("message", "no pipeline job named " + jobFullName);
+        synchronized (MUTATION_LOCK) {
+            JSONObject result = new JSONObject();
+            WorkflowJob job = findJob(jobFullName);
+            if (job == null) {
+                return result.element("status", "JOB_NOT_FOUND")
+                        .element("message", "no pipeline job named " + jobFullName);
+            }
+            String current = currentScript(job);
+            if (current == null) {
+                return result.element("status", "UNSUPPORTED")
+                        .element("message", "job script is not inline (definitionType=" + definitionType(job) + ")");
+            }
+            String currentHash = scriptHash(current);
+            String newHash = scriptHash(script);
+            if (currentHash.equals(newHash)) {
+                return result.element("status", "UNCHANGED").element("jobFullName", job.getFullName());
+            }
+            try {
+                applyScript(job, script);
+            } catch (IOException e) {
+                return result.element("status", "ERROR").element("message", e.getMessage());
+            }
+            PluginImpl store = PluginImpl.get();
+            boolean modified = reconcileAfterPush(store, job, newHash);
+            if (modified && store != null) {
+                try {
+                    store.save();
+                } catch (IOException e) {
+                    return result.element("status", "ERROR")
+                            .element("message", "script applied but failed to persist state: " + e.getMessage());
+                }
+            }
+            LOGGER.info(() -> "Script Sync: user=" + currentUserId() + " direct-pushed job "
+                    + job.getFullName() + " old=" + currentHash + " new=" + newHash);
+            return result.element("status", "APPLIED").element("jobFullName", job.getFullName());
         }
-        String current = currentScript(job);
-        if (current == null) {
-            return result.element("status", "UNSUPPORTED")
-                    .element("message", "job script is not inline (definitionType=" + definitionType(job) + ")");
-        }
-        String currentHash = Util.getDigestOf(current);
-        String newHash = Util.getDigestOf(script);
-        if (currentHash.equals(newHash)) {
-            return result.element("status", "UNCHANGED").element("jobFullName", job.getFullName());
-        }
-        try {
-            applyScript(job, script);
-        } catch (IOException e) {
-            return result.element("status", "ERROR").element("message", e.getMessage());
-        }
-        reconcileAfterPush(job, newHash);
-        return result.element("status", "APPLIED").element("jobFullName", job.getFullName());
     }
 
     public static JSONObject dismiss(String changeId) {
         checkAdminPermission();
-        JSONObject result = new JSONObject();
-        PluginImpl store = PluginImpl.get();
-        PendingChange change = store == null ? null : store.get(changeId);
-        if (change == null) {
-            return result.element("status", "NOT_FOUND").element("message", "unknown change id " + changeId);
+        synchronized (MUTATION_LOCK) {
+            JSONObject result = new JSONObject();
+            PluginImpl store = PluginImpl.get();
+            PendingChange change = store == null ? null : store.get(changeId);
+            if (change == null) {
+                return result.element("status", "NOT_FOUND").element("message", "unknown change id " + changeId);
+            }
+            if (!PluginImpl.isActionable(change)) {
+                return result.element("status", "NOT_ACTIONABLE")
+                        .element("message", "change is already " + change.getStatus());
+            }
+            String jobName = change.getJobFullName();
+            markTerminal(change, ChangeStatus.DISMISSED);
+            store.putNoSave(change);
+            try {
+                store.save();
+            } catch (IOException e) {
+                return result.element("status", "ERROR")
+                        .element("message", "failed to persist state: " + e.getMessage());
+            }
+            LOGGER.info(() -> "Script Sync: user=" + currentUserId() + " dismissed change " + change.getId()
+                    + " for job " + jobName);
+            return result.element("status", "DISMISSED").element("id", change.getId());
         }
-        change.setStatus(ChangeStatus.DISMISSED);
-        store.put(change);
-        return result.element("status", "DISMISSED").element("id", change.getId());
     }
 
     public static void applyScript(WorkflowJob job, String script) throws IOException {
@@ -243,27 +415,48 @@ public final class SyncService {
         }
     }
 
-    /** After a direct push, pending entries matching the new script become APPLIED, others go STALE. */
-    private static void reconcileAfterPush(WorkflowJob job, String appliedHash) {
-        PluginImpl store = PluginImpl.get();
+    /**
+     * After a direct push, pending entries matching the new script become
+     * APPLIED, others go STALE. Mutates memory only; caller saves once.
+     *
+     * @return true when at least one entry changed.
+     */
+    private static boolean reconcileAfterPush(PluginImpl store, WorkflowJob job, String appliedHash) {
         if (store == null) {
-            return;
+            return false;
         }
+        boolean modified = false;
         for (PendingChange c : store.listForJob(job.getFullName())) {
-            if (!isActionable(c)) {
+            if (!PluginImpl.isActionable(c)) {
                 continue;
             }
             if (appliedHash.equals(c.getProposedHash())) {
-                c.setStatus(ChangeStatus.APPLIED);
+                markTerminal(c, ChangeStatus.APPLIED);
             } else {
                 c.setStatus(ChangeStatus.STALE);
             }
-            store.put(c);
+            store.putNoSave(c);
+            modified = true;
         }
+        return modified;
     }
 
-    private static boolean isActionable(PendingChange c) {
-        return c.getStatus() == ChangeStatus.PENDING || c.getStatus() == ChangeStatus.STALE;
+    /** Transitions a change to a terminal state and drops large script snapshots. */
+    private static void markTerminal(PendingChange change, ChangeStatus status) {
+        change.setStatus(status);
+        change.setOldScript(null);
+        change.setProposedScript(null);
+    }
+
+    private static JSONObject error(String status, String message) {
+        return new JSONObject().element("status", status).element("message", message);
+    }
+
+    private static String truncate(String value, int maxLength) {
+        if (value == null || value.length() <= maxLength) {
+            return value;
+        }
+        return value.substring(0, maxLength);
     }
 
     private static JSONArray toJsonLines(List<String> lines) {
@@ -272,22 +465,6 @@ public final class SyncService {
             arr.add(line);
         }
         return arr;
-    }
-
-    private static void trimToCap(PluginImpl store) {
-        while (store.size() > MAX_TRACKED_CHANGES) {
-            PendingChange oldestTerminal = null;
-            for (PendingChange c : store.list()) {
-                boolean terminal = c.getStatus() == ChangeStatus.APPLIED || c.getStatus() == ChangeStatus.DISMISSED;
-                if (terminal && (oldestTerminal == null || c.getReportedAt() < oldestTerminal.getReportedAt())) {
-                    oldestTerminal = c;
-                }
-            }
-            if (oldestTerminal == null) {
-                break;
-            }
-            store.remove(oldestTerminal.getId());
-        }
     }
 
     public static String currentUserId() {

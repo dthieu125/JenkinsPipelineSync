@@ -33,7 +33,7 @@
   </scm>
 
   <properties>
-    <changelist>999999-SNAPSHOT</changelist>
+    <changelist>1.0.0</changelist>
     <scmTag>HEAD</scmTag>
     <jenkins.baseline>2.479</jenkins.baseline>
     <jenkins.version>${jenkins.baseline}.3</jenkins.version>
@@ -119,6 +119,7 @@
   </pluginRepositories>
 
   <build>
+    <finalName>${project.artifactId}-${project.version}</finalName>
     <plugins>
       <plugin>
         <groupId>org.jenkins-ci.tools</groupId>

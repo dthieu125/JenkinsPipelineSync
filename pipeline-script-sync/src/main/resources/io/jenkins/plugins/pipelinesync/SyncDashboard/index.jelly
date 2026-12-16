@@ -1,41 +1,57 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <?jelly escape-by-default='true'?>
-<j:jelly xmlns:j="jelly:core" xmlns:l="/lib/layout">
+<j:jelly xmlns:j="jelly:core" xmlns:l="/lib/layout" xmlns:f="/lib/form">
   <l:layout title="Script Sync" permission="hudson.model.Hudson.ADMINISTER">
     <l:main-panel>
+      <link rel="stylesheet" href="${rootURL}/plugin/pipeline-script-sync/css/script-sync.css" />
       <h1>Script Sync</h1>
       <p>
         Local pipeline script changes reported by the watcher. Push applies the
         proposed script to the Jenkins job; Dismiss drops the entry.
       </p>
+      <j:if test="${it.result != ''}">
+        <div class="script-sync-alert script-sync-alert-${it.result.toLowerCase()}">
+          <strong>${it.result}</strong> ${it.resultMessage}
+        </div>
+      </j:if>
+      <p>
+        <strong>${it.actionableCount}</strong> actionable change(s),
+        ${it.totalCount} tracked in total.
+      </p>
+      <div class="script-sync-toolbar">
+        <span>Filter:</span>
+        <a class="jenkins-button ${it.filter == 'ALL' ? 'jenkins-button--primary' : ''}" href="?status=ALL">All</a>
+        <a class="jenkins-button ${it.filter == 'PENDING' ? 'jenkins-button--primary' : ''}" href="?status=PENDING">Pending</a>
+        <a class="jenkins-button ${it.filter == 'STALE' ? 'jenkins-button--primary' : ''}" href="?status=STALE">Stale</a>
+        <a class="jenkins-button ${it.filter == 'APPLIED' ? 'jenkins-button--primary' : ''}" href="?status=APPLIED">Applied</a>
+        <a class="jenkins-button ${it.filter == 'DISMISSED' ? 'jenkins-button--primary' : ''}" href="?status=DISMISSED">Dismissed</a>
+        <f:form method="post" action="prune" name="prune" class="script-sync-inline-form">
+          <input type="hidden" name="${h.getCrumbRequestField()}" value="${h.getCrumb(request)}" />
+          <button type="submit" class="jenkins-button">Prune expired</button>
+        </f:form>
+      </div>
 
       <j:choose>
-        <j:when test="${empty(store.list())}">
+        <j:when test="${empty(it.changes)}">
           <p><em>No tracked changes. Edit a pipeline script locally with the watcher running to populate this list.</em></p>
         </j:when>
         <j:otherwise>
-          <table class="jenkins-table" width="100%">
+          <table class="jenkins-table script-sync-table" width="100%">
             <thead>
               <tr>
                 <th>Job</th><th>Status</th><th>Reported</th><th>By</th><th>Local file</th><th></th>
               </tr>
             </thead>
             <tbody>
-              <j:forEach var="c" items="${store.list()}">
+              <j:forEach var="c" items="${it.changes}">
                 <tr>
-                  <td><a href="${rootURL}/${c.jobFullName}/">${c.jobFullName}</a></td>
-                  <td>
-                    <j:choose>
-                      <j:when test="${c.status.name() == 'PENDING'}"><span style="color:#b4231f;font-weight:700;">PENDING</span></j:when>
-                      <j:when test="${c.status.name() == 'STALE'}"><span style="color:#b26a00;font-weight:700;">STALE</span></j:when>
-                      <j:otherwise>${c.status}</j:otherwise>
-                    </j:choose>
-                  </td>
-                  <td>${c.reportedAt}</td>
+                  <td><a href="${rootURL}/${it.jobUrl(c)}">${c.jobFullName}</a></td>
+                  <td><span class="script-sync-status script-sync-status-${c.status.name().toLowerCase()}">${c.status}</span></td>
+                  <td>${it.formatTime(c.reportedAt)}</td>
                   <td>${c.reportedBy}</td>
-                  <td>${c.localPath}</td>
+                  <td><code>${c.localPath}</code></td>
                   <td>
-                    <a class="jenkins-button" href="change/${c.id}/">View diff</a>
+                    <a class="jenkins-button" href="${rootURL}/manage/script-sync/change/${c.id}/">View diff</a>
                   </td>
                 </tr>
               </j:forEach>

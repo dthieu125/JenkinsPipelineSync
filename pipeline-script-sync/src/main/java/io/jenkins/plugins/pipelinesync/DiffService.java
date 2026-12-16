@@ -1,6 +1,7 @@
 package io.jenkins.plugins.pipelinesync;
 
 import com.github.difflib.DiffUtils;
+import com.github.difflib.UnifiedDiffUtils;
 import com.github.difflib.patch.AbstractDelta;
 import com.github.difflib.patch.Patch;
 import com.github.difflib.text.DiffRow;
@@ -8,12 +9,19 @@ import com.github.difflib.text.DiffRowGenerator;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Diff computation on top of java-diff-utils: unified diffs for the API and
- * pre-escaped side-by-side rows with inline highlighting for the web UI.
+ * structured side-by-side rows with inline highlighting for the web UI.
+ *
+ * <p>Side-by-side rows carry raw text segments; Jelly's escape-by-default
+ * escapes every segment exactly once. No HTML is embedded in the data.</p>
  */
 public final class DiffService {
+
+    private static final Pattern TOKEN_PATTERN = Pattern.compile("\\s+|\\S+");
 
     private DiffService() {
     }
@@ -31,132 +39,141 @@ public final class DiffService {
         return lines;
     }
 
-    /** Unified diff (git-style) built from the patch deltas. */
+    /** Unified diff (git-style) built with java-diff-utils. */
     public static List<String> unifiedDiff(String oldText, String newText, int contextSize) {
         List<String> oldLines = splitLines(oldText);
         List<String> newLines = splitLines(newText);
         try {
             Patch<String> patch = DiffUtils.diff(oldLines, newLines);
-            return generateUnified(oldLines, newLines, patch, Math.max(1, contextSize));
+            List<String> diff = UnifiedDiffUtils.generateUnifiedDiff(
+                    "a/Jenkinsfile", "b/local/Jenkinsfile", oldLines, patch, Math.max(1, contextSize));
+            if (diff.isEmpty()) {
+                return Arrays.asList("--- a/Jenkinsfile", "+++ b/local/Jenkinsfile");
+            }
+            return diff;
         } catch (Exception e) {
-            return Arrays.asList("(diff computation failed: " + e.getMessage() + ")");
+            return Arrays.asList("(diff computation failed: " + esc(e.getMessage()) + ")");
         }
     }
 
     /**
-     * Renders a unified diff (hunks with @@ headers) from a computed patch,
-     * independent of the optional UnifiedDiff module.
+     * Side-by-side rows for the web UI. Lines are kept as raw text split into
+     * changed/unchanged segments, so the view layer can escape exactly once.
      */
-    private static List<String> generateUnified(List<String> oldLines, List<String> newLines,
-                                                 Patch<String> patch, int contextSize) {
-        List<String> out = new ArrayList<>();
-        out.add("--- a/Jenkinsfile");
-        out.add("+++ b/local/Jenkinsfile");
-        if (patch.getDeltas().isEmpty()) {
-            return out;
-        }
-        // Group neighbouring deltas into hunks separated by more than 2*context lines.
-        List<AbstractDelta<String>> deltas = patch.getDeltas();
-        int i = 0;
-        while (i < deltas.size()) {
-            int start = i;
-            int end = i;
-            while (end + 1 < deltas.size()
-                    && deltas.get(end + 1).getSource().getPosition()
-                        - deltas.get(end).getSource().getPosition() <= 2 * contextSize + 1) {
-                end++;
-            }
-            int hunkSrcStart = Math.max(0, deltas.get(start).getSource().getPosition() - contextSize);
-            int hunkSrcEnd = Math.min(oldLines.size() - 1,
-                    deltas.get(end).getSource().getPosition()
-                            + Math.max(0, deltas.get(end).getSource().size() - 1) + contextSize);
-            int hunkDstStart = Math.max(0, deltas.get(start).getTarget().getPosition() - contextSize);
-            int hunkDstEnd = Math.min(newLines.size() - 1,
-                    deltas.get(end).getTarget().getPosition()
-                            + Math.max(0, deltas.get(end).getTarget().size() - 1) + contextSize);
-            out.add(String.format("@@ -%d,%d +%d,%d @@",
-                    hunkSrcStart + 1, hunkSrcEnd - hunkSrcStart + 1,
-                    hunkDstStart + 1, hunkDstEnd - hunkDstStart + 1));
-            int srcIdx = hunkSrcStart;
-            int dstIdx = hunkDstStart;
-            int deltaIdx = start;
-            while (srcIdx <= hunkSrcEnd || dstIdx <= hunkDstEnd) {
-                boolean emitted = false;
-                if (deltaIdx <= end) {
-                    AbstractDelta<String> delta = deltas.get(deltaIdx);
-                    int dSrc = delta.getSource().getPosition();
-                    int dDst = delta.getTarget().getPosition();
-                    if (srcIdx < dSrc || dstIdx < dDst) {
-                        // context lines before the delta
-                        while (srcIdx < dSrc && srcIdx <= hunkSrcEnd) {
-                            out.add(" " + oldLines.get(srcIdx));
-                            srcIdx++;
-                            dstIdx++;
-                            emitted = true;
-                        }
-                    }
-                    if (srcIdx == dSrc && dstIdx == dDst) {
-                        for (String l : delta.getSource().getLines()) {
-                            out.add("-" + l);
-                        }
-                        for (String l : delta.getTarget().getLines()) {
-                            out.add("+" + l);
-                        }
-                        srcIdx += delta.getSource().size();
-                        dstIdx += delta.getTarget().size();
-                        deltaIdx++;
-                        emitted = true;
-                    }
-                }
-                if (!emitted) {
-                    if (srcIdx <= hunkSrcEnd && srcIdx < oldLines.size()) {
-                        out.add(" " + oldLines.get(srcIdx));
-                        srcIdx++;
-                        dstIdx++;
-                    } else if (dstIdx <= hunkDstEnd && dstIdx < newLines.size()) {
-                        out.add("+" + newLines.get(dstIdx));
-                        dstIdx++;
-                    } else {
-                        break;
-                    }
-                }
-            }
-            i = end + 1;
-        }
-        return out;
-    }
-
-    /**
-     * Side-by-side rows for the web UI. Input lines are HTML-escaped before
-     * the generator injects span tags, so rows are safe to render raw.
-     */
-    public static List<DiffRow> sideBySide(String oldText, String newText) {
+    public static List<SideBySideRow> sideBySide(String oldText, String newText) {
         DiffRowGenerator generator = DiffRowGenerator.create()
-                .showInlineDiffs(true)
+                .showInlineDiffs(false)
                 .mergeOriginalRevised(false)
-                .inlineDiffByWord(true)
-                .oldTag(f -> f ? "</span>" : "<span class=\"diff-del\">")
-                .newTag(f -> f ? "</span>" : "<span class=\"diff-add\">")
+                .lineNormalizer(s -> s)
+                .processDiffs(s -> s)
+                .processEqualities(s -> s)
                 .build();
         try {
-            return generator.generateDiffRows(escapeAll(splitLines(oldText)), escapeAll(splitLines(newText)));
+            List<DiffRow> rows = generator.generateDiffRows(splitLines(oldText), splitLines(newText));
+            List<SideBySideRow> result = new ArrayList<>(rows.size());
+            for (DiffRow row : rows) {
+                List<Segment> oldSegments;
+                List<Segment> newSegments;
+                switch (row.getTag()) {
+                    case CHANGE:
+                        InlineSegments inline = inlineSegments(row.getOldLine(), row.getNewLine());
+                        oldSegments = inline.oldSegments;
+                        newSegments = inline.newSegments;
+                        break;
+                    case DELETE:
+                        oldSegments = singleSegment(row.getOldLine(), true);
+                        newSegments = new ArrayList<>();
+                        break;
+                    case INSERT:
+                        oldSegments = new ArrayList<>();
+                        newSegments = singleSegment(row.getNewLine(), true);
+                        break;
+                    default:
+                        oldSegments = singleSegment(row.getOldLine(), false);
+                        newSegments = singleSegment(row.getNewLine(), false);
+                        break;
+                }
+                result.add(new SideBySideRow(row.getTag(), oldSegments, newSegments));
+            }
+            return result;
         } catch (Exception e) {
-            DiffRow row = new DiffRow(DiffRow.Tag.CHANGE, "(diff computation failed)", "(" + esc(e.getMessage()) + ")");
-            List<DiffRow> result = new ArrayList<>();
-            result.add(row);
+            List<SideBySideRow> result = new ArrayList<>();
+            result.add(new SideBySideRow(DiffRow.Tag.CHANGE,
+                    singleSegment("(diff computation failed)", false),
+                    singleSegment("(" + (e.getMessage() == null ? "error" : e.getMessage()) + ")", false)));
             return result;
         }
     }
 
-    private static List<String> escapeAll(List<String> lines) {
-        List<String> result = new ArrayList<>(lines.size());
-        for (String line : lines) {
-            result.add(esc(line));
+    private static List<Segment> singleSegment(String text, boolean changed) {
+        List<Segment> segments = new ArrayList<>();
+        if (text != null && !text.isEmpty()) {
+            segments.add(new Segment(text, changed));
         }
-        return result;
+        return segments;
     }
 
-    /** Minimal HTML escaper (no extra dependencies). */
+    private static List<String> tokenize(String line) {
+        List<String> tokens = new ArrayList<>();
+        if (line == null || line.isEmpty()) {
+            return tokens;
+        }
+        Matcher matcher = TOKEN_PATTERN.matcher(line);
+        while (matcher.find()) {
+            tokens.add(matcher.group());
+        }
+        return tokens;
+    }
+
+    private static InlineSegments inlineSegments(String oldLine, String newLine) {
+        List<String> oldTokens = tokenize(oldLine);
+        List<String> newTokens = tokenize(newLine);
+        boolean[] oldChanged = new boolean[oldTokens.size()];
+        boolean[] newChanged = new boolean[newTokens.size()];
+        Patch<String> patch = DiffUtils.diff(oldTokens, newTokens);
+        for (AbstractDelta<String> delta : patch.getDeltas()) {
+            int oldPos = delta.getSource().getPosition();
+            for (int i = 0; i < delta.getSource().size() && oldPos + i < oldChanged.length; i++) {
+                oldChanged[oldPos + i] = true;
+            }
+            int newPos = delta.getTarget().getPosition();
+            for (int i = 0; i < delta.getTarget().size() && newPos + i < newChanged.length; i++) {
+                newChanged[newPos + i] = true;
+            }
+        }
+        return new InlineSegments(segmentsFromTokens(oldTokens, oldChanged), segmentsFromTokens(newTokens, newChanged));
+    }
+
+    private static List<Segment> segmentsFromTokens(List<String> tokens, boolean[] changed) {
+        List<Segment> segments = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        boolean currentChanged = false;
+        for (int i = 0; i < tokens.size(); i++) {
+            boolean tokenChanged = changed[i];
+            if (current.length() > 0 && tokenChanged != currentChanged) {
+                segments.add(new Segment(current.toString(), currentChanged));
+                current.setLength(0);
+            }
+            currentChanged = tokenChanged;
+            current.append(tokens.get(i));
+        }
+        if (current.length() > 0) {
+            segments.add(new Segment(current.toString(), currentChanged));
+        }
+        return segments;
+    }
+
+    private static final class InlineSegments {
+        private final List<Segment> oldSegments;
+        private final List<Segment> newSegments;
+
+        private InlineSegments(List<Segment> oldSegments, List<Segment> newSegments) {
+            this.oldSegments = oldSegments;
+            this.newSegments = newSegments;
+        }
+    }
+
+    /** Minimal HTML escaper used for error text and legacy callers. */
     public static String esc(String s) {
         if (s == null) {
             return "";
@@ -180,9 +197,70 @@ public final class DiffService {
                     sb.append("&#39;");
                     break;
                 default:
-                    sb.append(c);
+                    if (c < 0x20 && c != '\t') {
+                        sb.append(' ');
+                    } else {
+                        sb.append(c);
+                    }
             }
         }
         return sb.toString();
+    }
+
+    /** One inline segment of a side-by-side cell. */
+    public static final class Segment {
+        private final String text;
+        private final boolean changed;
+
+        public Segment(String text, boolean changed) {
+            this.text = text;
+            this.changed = changed;
+        }
+
+        public String getText() {
+            return text;
+        }
+
+        public boolean isChanged() {
+            return changed;
+        }
+    }
+
+    /** One row of the side-by-side view. */
+    public static final class SideBySideRow {
+        private final DiffRow.Tag tag;
+        private final List<Segment> oldSegments;
+        private final List<Segment> newSegments;
+
+        public SideBySideRow(DiffRow.Tag tag, List<Segment> oldSegments, List<Segment> newSegments) {
+            this.tag = tag;
+            this.oldSegments = oldSegments;
+            this.newSegments = newSegments;
+        }
+
+        public String getTag() {
+            return tag.name();
+        }
+
+        public String getCssClass() {
+            switch (tag) {
+                case CHANGE:
+                    return "diff-change";
+                case DELETE:
+                    return "diff-del-row";
+                case INSERT:
+                    return "diff-add-row";
+                default:
+                    return "diff-row";
+            }
+        }
+
+        public List<Segment> getOldSegments() {
+            return oldSegments;
+        }
+
+        public List<Segment> getNewSegments() {
+            return newSegments;
+        }
     }
 }

@@ -1,6 +1,7 @@
 package io.jenkins.plugins.pipelinesync;
 
 import hudson.model.Action;
+import java.util.List;
 
 /**
  * Invisible holder action: makes the change list reachable at
@@ -21,14 +22,14 @@ public class SyncBadgeAction implements Action {
 
     @Override
     public String getIconFileName() {
-        return "symbol-logo.svg plugin-pipeline-script-sync";
+        return "symbol-refresh";
     }
 
     @Override
     public String getDisplayName() {
         PluginImpl store = PluginImpl.get();
         if (jobFullName != null && store != null) {
-            int jobCount = store.listForJob(jobFullName).size();
+            int jobCount = store.actionableCountForJob(jobFullName);
             if (jobCount > 0) {
                 return "Script Sync (" + jobCount + ")";
             }
@@ -49,11 +50,15 @@ public class SyncBadgeAction implements Action {
         return jobFullName;
     }
 
-    public java.util.List<PendingChange> getChanges() {
+    public List<PendingChange> getChanges() {
         PluginImpl store = PluginImpl.get();
         if (store == null || jobFullName == null) {
             return java.util.Collections.emptyList();
         }
-        return store.listForJob(jobFullName);
+        return store.listActionableForJob(jobFullName);
+    }
+
+    public String formatTime(long epochMillis) {
+        return SyncDashboard.formatTimestamp(epochMillis);
     }
 }
