@@ -42,4 +42,33 @@ public class DeviceEnrollmentTest {
         code.setConsumedAt(500L);
         assertTrue(code.getConsumedAt() > 0);
     }
+
+    @Test
+    public void deviceActorReportedByUsesPrefixAndTruncatesTo160() {
+        SyncActor admin = SyncActor.admin("alice");
+        assertEquals("alice", admin.getReportedBy());
+        assertEquals("user=alice", admin.getAuditLabel());
+        assertFalse(admin.isDevice());
+
+        StringBuilder longName = new StringBuilder();
+        for (int i = 0; i < 128; i++) {
+            longName.append('n');
+        }
+        SyncActor device = SyncActor.device("dev-1", longName.toString());
+        assertTrue(device.isDevice());
+        assertTrue(device.getReportedBy().startsWith("device:"));
+        // "device:" + 128-char name = 135 characters, preserved in full.
+        assertEquals("device:" + longName, device.getReportedBy());
+        assertEquals(135, device.getReportedBy().length());
+        assertEquals("device:nnnnnnnn", SyncActor.device("dev-2", "nnnnnnnn").getReportedBy());
+        assertEquals("device=dev-1 name=" + longName, device.getAuditLabel());
+
+        StringBuilder overlongName = new StringBuilder();
+        for (int i = 0; i < 200; i++) {
+            overlongName.append('m');
+        }
+        SyncActor truncated = SyncActor.device("dev-3", overlongName.toString());
+        assertTrue(truncated.getReportedBy().startsWith("device:"));
+        assertEquals(160, truncated.getReportedBy().length());
+    }
 }
