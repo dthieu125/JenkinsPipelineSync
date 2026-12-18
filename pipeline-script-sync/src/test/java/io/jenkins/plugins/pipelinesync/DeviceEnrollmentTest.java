@@ -165,6 +165,37 @@ public class DeviceEnrollmentTest {
         assertNull(store.getEnrollmentCode());
     }
 
+    @Test
+    public void deviceLimitPurgesOldestRevokedDevice() {
+        PluginImpl store = PluginImpl.get();
+        SyncDevice oldestRevoked = newDevice("id-o", 1L, true, 10L);
+        store.putDeviceNoSave(oldestRevoked);
+        for (int i = 1; i < SyncAuthService.MAX_DEVICES; i++) {
+            store.putDeviceNoSave(newDevice("id-a" + i, 100L + i, false, 0L));
+        }
+        assertEquals(SyncAuthService.MAX_DEVICES, store.deviceCount());
+
+        String code = SyncAuthService.createEnrollmentCode("admin").getString("code");
+        JSONObject result = SyncAuthService.enroll(code, "NEW-DEVICE", "127.0.0.1");
+        assertEquals("ENROLLED", result.getString("status"));
+        assertEquals(SyncAuthService.MAX_DEVICES, store.deviceCount());
+        assertNull(store.findDevice("id-o"));
+        assertNotNull(store.findDevice(result.getString("deviceId")));
+    }
+
+    @Test
+    public void deviceLimitRejectsWhenAllDevicesAreActive() {
+        PluginImpl store = PluginImpl.get();
+        for (int i = 0; i < SyncAuthService.MAX_DEVICES; i++) {
+            store.putDeviceNoSave(newDevice("id-a" + i, 100L + i, false, 0L));
+        }
+        String code = SyncAuthService.createEnrollmentCode("admin").getString("code");
+        JSONObject result = SyncAuthService.enroll(code, "NEW-DEVICE", "127.0.0.1");
+        assertEquals("DEVICE_LIMIT_REACHED", result.getString("status"));
+        assertEquals(SyncAuthService.MAX_DEVICES, store.deviceCount());
+        assertEquals(0L, store.getEnrollmentCode().getConsumedAt());
+    }
+
     private static SyncDevice newDevice(String id, long createdAt, boolean revoked, long revokedAt) {
         SyncDevice device = new SyncDevice();
         device.setId(id);

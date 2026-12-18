@@ -253,6 +253,17 @@ public final class SyncAuthService {
                 return new JSONObject().element("status", "INVALID_CODE")
                         .element("message", "enrollment code is invalid, expired, or already used");
             }
+            SyncDevice purged = null;
+            if (store.deviceCount() >= MAX_DEVICES) {
+                SyncDevice oldest = store.oldestRevokedDevice();
+                if (oldest == null) {
+                    return new JSONObject().element("status", "DEVICE_LIMIT_REACHED")
+                            .element("message", "device limit reached (" + MAX_DEVICES
+                                    + "); revoke unused devices first");
+                }
+                store.removeDeviceNoSave(oldest.getId());
+                purged = oldest;
+            }
             String token = generateToken();
             SyncDevice device = new SyncDevice();
             device.setId(java.util.UUID.randomUUID().toString());
@@ -272,6 +283,9 @@ public final class SyncAuthService {
             } catch (IOException e) {
                 store.removeDeviceNoSave(device.getId());
                 stored.setConsumedAt(previousConsumedAt);
+                if (purged != null) {
+                    store.putDeviceNoSave(purged);
+                }
                 return error("failed to persist enrollment: " + e.getMessage());
             }
             LOGGER.info(() -> "Script Sync: device enrolled id=" + device.getId() + " name=" + device.getName()
