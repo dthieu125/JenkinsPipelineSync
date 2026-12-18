@@ -1,6 +1,7 @@
 package io.jenkins.plugins.pipelinesync;
 
 import hudson.Plugin;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -24,6 +25,10 @@ public class PluginImpl extends Plugin {
     private static final Logger LOGGER = Logger.getLogger(PluginImpl.class.getName());
 
     private Map<String, PendingChange> changes = new LinkedHashMap<>();
+    /** Enrolled devices, capped at 100 including revoked entries. */
+    private List<SyncDevice> devices = new ArrayList<>();
+    /** The single active or last-used enrollment code, hash-only. */
+    private EnrollmentCode enrollmentCode;
 
     public PluginImpl() {
     }
@@ -31,7 +36,9 @@ public class PluginImpl extends Plugin {
     @Override
     public void start() throws Exception {
         load();
-        LOGGER.info(() -> "Pipeline Script Sync loaded with " + changes.size() + " tracked change(s)");
+        clearStaleEnrollmentCode();
+        LOGGER.info(() -> "Pipeline Script Sync loaded with " + changes.size() + " tracked change(s) and "
+                + devices.size() + " device(s)");
     }
 
     @Override
@@ -39,6 +46,29 @@ public class PluginImpl extends Plugin {
         super.load();
         if (changes == null) {
             changes = new LinkedHashMap<>();
+        }
+        if (devices == null) {
+            devices = new ArrayList<>();
+        }
+    }
+
+    /**
+     * Clears a consumed or expired enrollment code on startup and persists the
+     * removal. An unexpired active code is retained across restarts.
+     */
+    private synchronized void clearStaleEnrollmentCode() {
+        EnrollmentCode code = enrollmentCode;
+        if (code == null) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (code.getConsumedAt() > 0 || code.getExpiresAt() <= now) {
+            enrollmentCode = null;
+            try {
+                save();
+            } catch (java.io.IOException e) {
+                LOGGER.warning(() -> "Script Sync: failed to clear stale enrollment code: " + e.getMessage());
+            }
         }
     }
 
@@ -175,6 +205,109 @@ public class PluginImpl extends Plugin {
     /** @return total number of tracked changes. */
     public synchronized int size() {
         return changes.size();
+    }
+
+    /** Immutable snapshot of all devices: active first, then newest first. */
+    public synchronized List<SyncDevice> listDevices() {
+        List<SyncDevice> result = new ArrayList<>(devices);
+        result.sort((a, b) -> {
+            int revokedA = a.isRevoked() ? 1 : 0;
+            int revokedB = b.isRevoked() ? 1 : 0;
+            if (revokedA != revokedB) {
+                return Integer.compare(revokedA, revokedB);
+            }
+            return Long.compare(b.getCreatedAt(), a.getCreatedAt());
+        });
+        return Collections.unmodifiableList(result);
+    }
+
+    public synchronized SyncDevice findDevice(String id) {
+        if (id == null) {
+            return null;
+        }
+        for (SyncDevice device : devices) {
+            if (id.equals(device.getId())) {
+                return device;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Finds an active device whose token hash equals {@code hash}. Iterates the
+     * device list and compares decoded hash bytes with
+     * {@link MessageDigest#isEqual(byte[], byte[])} so lookup time does not
+     * depend on a map bucket or on where a mismatch occurs.
+     */
+    public synchronized SyncDevice findActiveDeviceByTokenHash(String hash) {
+        byte[] expected = SyncAuthService.decodeHex(hash);
+        if (expected == null) {
+            return null;
+        }
+        for (SyncDevice device : devices) {
+            if (device.isRevoked()) {
+                continue;
+            }
+            byte[] candidate = SyncAuthService.decodeHex(device.getTokenHash());
+            if (candidate != null && MessageDigest.isEqual(expected, candidate)) {
+                return device;
+            }
+        }
+        return null;
+    }
+
+    /** Adds a device or replaces the device with the same id; memory only. */
+    public synchronized void putDeviceNoSave(SyncDevice device) {
+        for (int i = 0; i < devices.size(); i++) {
+            if (devices.get(i).getId().equals(device.getId())) {
+                devices.set(i, device);
+                return;
+            }
+        }
+        devices.add(device);
+    }
+
+    public synchronized boolean removeDeviceNoSave(String id) {
+        if (id == null) {
+            return false;
+        }
+        return devices.removeIf(device -> id.equals(device.getId()));
+    }
+
+    public synchronized EnrollmentCode getEnrollmentCode() {
+        return enrollmentCode;
+    }
+
+    public synchronized void setEnrollmentCodeNoSave(EnrollmentCode code) {
+        this.enrollmentCode = code;
+    }
+
+    public synchronized void touchDeviceNoSave(String id, long now) {
+        SyncDevice device = findDevice(id);
+        if (device != null) {
+            device.setLastUsedAt(now);
+        }
+    }
+
+    public synchronized int deviceCount() {
+        return devices.size();
+    }
+
+    /** Oldest revoked device by revocation time, then creation time; null if none. */
+    public synchronized SyncDevice oldestRevokedDevice() {
+        SyncDevice oldest = null;
+        for (SyncDevice device : devices) {
+            if (!device.isRevoked()) {
+                continue;
+            }
+            if (oldest == null
+                    || device.getRevokedAt() < oldest.getRevokedAt()
+                    || (device.getRevokedAt() == oldest.getRevokedAt()
+                        && device.getCreatedAt() < oldest.getCreatedAt())) {
+                oldest = device;
+            }
+        }
+        return oldest;
     }
 
     public static boolean isActionable(PendingChange c) {

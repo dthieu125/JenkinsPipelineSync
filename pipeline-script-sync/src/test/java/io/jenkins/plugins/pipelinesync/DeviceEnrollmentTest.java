@@ -2,9 +2,14 @@ package io.jenkins.plugins.pipelinesync;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
+import java.util.List;
+import net.sf.json.JSONObject;
+import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.jvnet.hudson.test.JenkinsRule;
@@ -16,6 +21,39 @@ public class DeviceEnrollmentTest {
 
     @Rule
     public JenkinsRule r = new JenkinsRule();
+
+    @Before
+    public void resetStaticState() {
+        SyncAuthService.resetForTests();
+    }
+
+    @Test
+    public void generatedCodeIsCrockfordBase32InEightGroups() {
+        JSONObject result = SyncAuthService.createEnrollmentCode("admin");
+        assertEquals("OK", result.getString("status"));
+        String display = result.getString("code");
+        assertTrue(display, display.matches("[0-9A-HJKMNP-TV-Z]{4}(-[0-9A-HJKMNP-TV-Z]{4}){7}"));
+        assertEquals(39, display.length());
+        String canonical = display.replace("-", "");
+        assertEquals(32, canonical.length());
+
+        EnrollmentCode stored = PluginImpl.get().getEnrollmentCode();
+        assertNotNull(stored);
+        assertEquals(SyncAuthService.sha256Hex(canonical), stored.getCodeHash());
+        assertEquals(64, stored.getCodeHash().length());
+        assertEquals("admin", stored.getCreatedBy());
+        assertEquals(0L, stored.getConsumedAt());
+        assertEquals(SyncAuthService.ENROLLMENT_TTL_MS, stored.getExpiresAt() - stored.getCreatedAt());
+        assertFalse(display.equals(stored.getCodeHash()));
+    }
+
+    @Test
+    public void codesAreNormalizedByRemovingDashesWhitespaceAndUppercasing() {
+        assertEquals("7K3M9Q2X4B8F6H1J5N0P2R7T8V3W6Y4Z",
+                SyncAuthService.normalizeCode(" 7k3m-9q2x 4b8f-6h1j-5n0p-2r7t-8v3w-6y4z "));
+        assertEquals("", SyncAuthService.normalizeCode(null));
+        assertEquals(64, SyncAuthService.sha256Hex("abc").length());
+    }
 
     @Test
     public void syncDeviceExposesShortId() {
@@ -70,5 +108,70 @@ public class DeviceEnrollmentTest {
         SyncActor truncated = SyncActor.device("dev-3", overlongName.toString());
         assertTrue(truncated.getReportedBy().startsWith("device:"));
         assertEquals(160, truncated.getReportedBy().length());
+    }
+
+    @Test
+    public void deviceStoreOrdersActiveFirstThenNewest() {
+        PluginImpl store = PluginImpl.get();
+        SyncDevice activeOld = newDevice("id-active-old", 100L, false, 0L);
+        SyncDevice activeNew = newDevice("id-active-new", 200L, false, 0L);
+        SyncDevice revoked = newDevice("id-revoked", 300L, true, 500L);
+        store.putDeviceNoSave(activeOld);
+        store.putDeviceNoSave(activeNew);
+        store.putDeviceNoSave(revoked);
+
+        List<SyncDevice> listed = store.listDevices();
+        assertEquals("id-active-new", listed.get(0).getId());
+        assertEquals("id-active-old", listed.get(1).getId());
+        assertEquals("id-revoked", listed.get(2).getId());
+        assertEquals(3, store.deviceCount());
+        assertSame(revoked, store.oldestRevokedDevice());
+        store.touchDeviceNoSave("id-active-old", 1234L);
+        assertEquals(1234L, store.findDevice("id-active-old").getLastUsedAt());
+        assertTrue(store.removeDeviceNoSave("id-revoked"));
+        assertNull(store.findDevice("id-revoked"));
+    }
+
+    @Test
+    public void findActiveDeviceByTokenHashIgnoresRevokedAndWrongHashes() {
+        PluginImpl store = PluginImpl.get();
+        String hashA = SyncService.scriptHash("token-a");
+        String hashB = SyncService.scriptHash("token-b");
+        SyncDevice active = newDevice("id-active", 100L, false, 0L);
+        active.setTokenHash(hashA);
+        SyncDevice revoked = newDevice("id-revoked", 200L, true, 250L);
+        revoked.setTokenHash(hashB);
+        store.putDeviceNoSave(active);
+        store.putDeviceNoSave(revoked);
+
+        assertSame(active, store.findActiveDeviceByTokenHash(hashA));
+        assertNull(store.findActiveDeviceByTokenHash(hashB));
+        assertNull(store.findActiveDeviceByTokenHash("zznothex"));
+        assertNull(store.findActiveDeviceByTokenHash(null));
+    }
+
+    @Test
+    public void enrollmentCodeSlotIsSingleAndReplaceable() {
+        PluginImpl store = PluginImpl.get();
+        assertNull(store.getEnrollmentCode());
+        EnrollmentCode code = new EnrollmentCode();
+        code.setCodeHash("cccc");
+        store.setEnrollmentCodeNoSave(code);
+        assertSame(code, store.getEnrollmentCode());
+        store.setEnrollmentCodeNoSave(null);
+        assertNull(store.getEnrollmentCode());
+    }
+
+    private static SyncDevice newDevice(String id, long createdAt, boolean revoked, long revokedAt) {
+        SyncDevice device = new SyncDevice();
+        device.setId(id);
+        device.setName("device-" + id);
+        device.setTokenHash(SyncService.scriptHash(id));
+        device.setCreatedAt(createdAt);
+        device.setCreatedBy("admin");
+        device.setRevoked(revoked);
+        device.setRevokedAt(revokedAt);
+        device.setRevokedBy(revoked ? "admin" : "");
+        return device;
     }
 }
