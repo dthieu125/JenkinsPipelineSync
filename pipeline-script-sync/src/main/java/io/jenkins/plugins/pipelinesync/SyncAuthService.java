@@ -191,4 +191,105 @@ public final class SyncAuthService {
         return new JSONObject().element("status", "OK").element("code", formatCode(canonical))
                 .element("expiresAt", code.getExpiresAt());
     }
+
+    /** Validates a trimmed device name. Returns an error message or null. */
+    static String validateDeviceName(String name) {
+        if (name == null || name.isEmpty()) {
+            return "deviceName is required";
+        }
+        if (name.length() > MAX_DEVICE_NAME_LENGTH) {
+            return "deviceName exceeds " + MAX_DEVICE_NAME_LENGTH + " characters";
+        }
+        for (int i = 0; i < name.length(); i++) {
+            if (Character.isISOControl(name.charAt(i))) {
+                return "deviceName must not contain control characters";
+            }
+        }
+        return null;
+    }
+
+    private static boolean constantTimeEqualsHex(String a, String b) {
+        byte[] left = decodeHex(a);
+        byte[] right = decodeHex(b);
+        return left != null && right != null && MessageDigest.isEqual(left, right);
+    }
+
+    /** 32 SecureRandom bytes as URL-safe Base64 without padding, prefixed pss_. */
+    private static String generateToken() {
+        byte[] bytes = new byte[TOKEN_BYTES];
+        RANDOM.nextBytes(bytes);
+        return TOKEN_PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
+    /**
+     * Exchanges a one-time enrollment code for a per-device token. Structurally
+     * invalid input returns BAD_REQUEST without consuming the code. An invalid,
+     * expired, consumed or mismatching code returns INVALID_CODE with a uniform
+     * message.
+     */
+    public static JSONObject enroll(String rawCode, String rawDeviceName, String remoteAddress) {
+        String canonical = normalizeCode(rawCode);
+        if (!CODE_PATTERN.matcher(canonical).matches()) {
+            return badRequest("code must be 32 Crockford Base32 characters separated by dashes");
+        }
+        String deviceName = rawDeviceName == null ? "" : rawDeviceName.trim();
+        String nameError = validateDeviceName(deviceName);
+        if (nameError != null) {
+            return badRequest(nameError);
+        }
+        String codeHash = sha256Hex(canonical);
+        PluginImpl store = PluginImpl.get();
+        if (store == null) {
+            return error("plugin not ready");
+        }
+        synchronized (DEVICE_LOCK) {
+            EnrollmentCode stored = store.getEnrollmentCode();
+            long now = System.currentTimeMillis();
+            boolean matches = stored != null
+                    && stored.getConsumedAt() == 0
+                    && stored.getExpiresAt() > now
+                    && constantTimeEqualsHex(codeHash, stored.getCodeHash());
+            if (!matches) {
+                return new JSONObject().element("status", "INVALID_CODE")
+                        .element("message", "enrollment code is invalid, expired, or already used");
+            }
+            String token = generateToken();
+            SyncDevice device = new SyncDevice();
+            device.setId(java.util.UUID.randomUUID().toString());
+            device.setName(deviceName);
+            device.setTokenHash(sha256Hex(token));
+            device.setCreatedAt(now);
+            device.setCreatedBy(stored.getCreatedBy());
+            device.setRevoked(false);
+            device.setRevokedAt(0L);
+            device.setRevokedBy("");
+            device.setLastUsedAt(0L);
+            store.putDeviceNoSave(device);
+            long previousConsumedAt = stored.getConsumedAt();
+            stored.setConsumedAt(now);
+            try {
+                store.save();
+            } catch (IOException e) {
+                store.removeDeviceNoSave(device.getId());
+                stored.setConsumedAt(previousConsumedAt);
+                return error("failed to persist enrollment: " + e.getMessage());
+            }
+            LOGGER.info(() -> "Script Sync: device enrolled id=" + device.getId() + " name=" + device.getName()
+                    + " createdBy=" + stored.getCreatedBy() + " remote="
+                    + (remoteAddress == null ? "" : remoteAddress));
+            return new JSONObject().element("status", "ENROLLED")
+                    .element("deviceId", device.getId())
+                    .element("deviceName", device.getName())
+                    .element("token", token)
+                    .element("createdAt", device.getCreatedAt());
+        }
+    }
+
+    private static JSONObject badRequest(String message) {
+        return new JSONObject().element("status", "BAD_REQUEST").element("message", message);
+    }
+
+    private static JSONObject error(String message) {
+        return new JSONObject().element("status", "ERROR").element("message", message);
+    }
 }

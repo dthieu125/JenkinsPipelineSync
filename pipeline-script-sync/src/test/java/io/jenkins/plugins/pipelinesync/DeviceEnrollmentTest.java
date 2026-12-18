@@ -8,6 +8,9 @@ import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import java.util.List;
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import net.sf.json.JSONObject;
 import org.junit.Before;
 import org.junit.Rule;
@@ -173,5 +176,93 @@ public class DeviceEnrollmentTest {
         device.setRevokedAt(revokedAt);
         device.setRevokedBy(revoked ? "admin" : "");
         return device;
+    }
+
+    @Test
+    public void enrollmentCodeIsOneTime() {
+        String code = SyncAuthService.createEnrollmentCode("admin").getString("code");
+        JSONObject first = SyncAuthService.enroll(code, "WORKSTATION-01", "127.0.0.1");
+        assertEquals("ENROLLED", first.getString("status"));
+        String token = first.getString("token");
+        assertTrue(token.startsWith("pss_"));
+        assertEquals(47, token.length());
+        assertNotNull(first.getString("deviceId"));
+        assertEquals("WORKSTATION-01", first.getString("deviceName"));
+        assertTrue(first.getLong("createdAt") > 0);
+
+        SyncDevice stored = PluginImpl.get().findDevice(first.getString("deviceId"));
+        assertNotNull(stored);
+        assertEquals(SyncAuthService.sha256Hex(token), stored.getTokenHash());
+        assertEquals("admin", stored.getCreatedBy());
+        assertFalse(stored.isRevoked());
+
+        JSONObject second = SyncAuthService.enroll(code, "WORKSTATION-02", "127.0.0.1");
+        assertEquals("INVALID_CODE", second.getString("status"));
+        assertEquals(1, PluginImpl.get().deviceCount());
+    }
+
+    @Test
+    public void expiredCodeIsRejected() {
+        String code = SyncAuthService.createEnrollmentCode("admin", System.currentTimeMillis() - 60_000L, 1_000L)
+                .getString("code");
+        JSONObject result = SyncAuthService.enroll(code, "WORKSTATION-01", "127.0.0.1");
+        assertEquals("INVALID_CODE", result.getString("status"));
+        assertEquals(0, PluginImpl.get().deviceCount());
+    }
+
+    @Test
+    public void newCodeInvalidatesPreviousCode() {
+        String codeA = SyncAuthService.createEnrollmentCode("admin").getString("code");
+        String codeB = SyncAuthService.createEnrollmentCode("admin").getString("code");
+        assertFalse(codeA.equals(codeB));
+        assertEquals("INVALID_CODE", SyncAuthService.enroll(codeA, "DEV-A", "127.0.0.1").getString("status"));
+        assertEquals("ENROLLED", SyncAuthService.enroll(codeB, "DEV-B", "127.0.0.1").getString("status"));
+    }
+
+    @Test
+    public void rawTokenAndCodeAreNotPersisted() throws Exception {
+        String display = SyncAuthService.createEnrollmentCode("admin").getString("code");
+        String canonical = display.replace("-", "");
+        JSONObject result = SyncAuthService.enroll(display, "WORKSTATION-01", "127.0.0.1");
+        assertEquals("ENROLLED", result.getString("status"));
+        String rawToken = result.getString("token");
+        PluginImpl store = PluginImpl.get();
+        store.save();
+
+        // hudson.Plugin writes its config XML to $JENKINS_HOME/<shortName>.xml.
+        File xmlFile = new File(r.jenkins.getRootDir(), "pipeline-script-sync.xml");
+        assertTrue("plugin XML must exist", xmlFile.isFile());
+        String xml = new String(Files.readAllBytes(xmlFile.toPath()), StandardCharsets.UTF_8);
+        assertFalse(xml.contains(rawToken));
+        assertFalse(xml.contains(display));
+        assertFalse(xml.contains(canonical));
+        assertTrue(xml.contains(store.findDevice(result.getString("deviceId")).getTokenHash()));
+        assertTrue(xml.contains(SyncAuthService.sha256Hex(canonical)));
+    }
+
+    @Test
+    public void deviceNameValidation() {
+        String code = SyncAuthService.createEnrollmentCode("admin").getString("code");
+        assertEquals("BAD_REQUEST", SyncAuthService.enroll(code, "   ", "127.0.0.1").getString("status"));
+        assertEquals("BAD_REQUEST", SyncAuthService.enroll(code, repeat('n', 129), "127.0.0.1").getString("status"));
+        assertEquals("BAD_REQUEST",
+                SyncAuthService.enroll(code, "bad\u0007name", "127.0.0.1").getString("status"));
+        assertEquals("BAD_REQUEST", SyncAuthService.enroll("short", "DEV", "127.0.0.1").getString("status"));
+        // Malformed values and bad names must neither consume the code nor count as failures.
+        JSONObject ok = SyncAuthService.enroll(code, "Máy-Ω", "127.0.0.1");
+        assertEquals("ENROLLED", ok.getString("status"));
+        assertEquals("Máy-Ω", ok.getString("deviceName"));
+
+        String code2 = SyncAuthService.createEnrollmentCode("admin").getString("code");
+        assertEquals("BAD_REQUEST", SyncAuthService.enroll(code2, repeat('n', 129), "127.0.0.1").getString("status"));
+        assertEquals("ENROLLED", SyncAuthService.enroll(code2, "ok", "127.0.0.1").getString("status"));
+    }
+
+    private static String repeat(char c, int count) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < count; i++) {
+            sb.append(c);
+        }
+        return sb.toString();
     }
 }
