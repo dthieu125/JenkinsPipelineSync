@@ -9,6 +9,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.logging.Logger;
 
 /**
@@ -207,7 +208,10 @@ public class PluginImpl extends Plugin {
         return changes.size();
     }
 
-    /** Immutable snapshot of all devices: active first, then newest first. */
+    /**
+     * Unmodifiable snapshot list of the live device entries (elements are not
+     * copied): active devices first, then revoked, each newest first.
+     */
     public synchronized List<SyncDevice> listDevices() {
         List<SyncDevice> result = new ArrayList<>(devices);
         result.sort((a, b) -> {
@@ -259,7 +263,7 @@ public class PluginImpl extends Plugin {
     /** Adds a device or replaces the device with the same id; memory only. */
     public synchronized void putDeviceNoSave(SyncDevice device) {
         for (int i = 0; i < devices.size(); i++) {
-            if (devices.get(i).getId().equals(device.getId())) {
+            if (Objects.equals(devices.get(i).getId(), device.getId())) {
                 devices.set(i, device);
                 return;
             }

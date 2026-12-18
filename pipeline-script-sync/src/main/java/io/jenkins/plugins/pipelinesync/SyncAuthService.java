@@ -42,6 +42,10 @@ public final class SyncAuthService {
     public static final int CODE_BYTES = 20;
     /** Rejects oversized token headers before hashing. */
     public static final int MAX_TOKEN_HEADER_LENGTH = 128;
+    /** Maximum accepted device id length (UUIDs are 36 characters). */
+    public static final int MAX_DEVICE_ID_LENGTH = 64;
+    /** Maximum length of an untrusted value included in an audit log line. */
+    private static final int MAX_LOG_VALUE_LENGTH = 128;
 
     /** HTTP header carrying the device token. */
     public static final String TOKEN_HEADER = "X-Script-Sync-Token";
@@ -53,7 +57,11 @@ public final class SyncAuthService {
     private static final char[] CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ".toCharArray();
     private static final SecureRandom RANDOM = new SecureRandom();
 
-    /** Guards multi-step device and enrollment-code mutations and store saves. */
+    /**
+     * Guards multi-step device and enrollment-code mutations and store saves.
+     * Lock order: callers may hold SyncService.MUTATION_LOCK, then DEVICE_LOCK,
+     * then the PluginImpl store monitor. The store never acquires DEVICE_LOCK.
+     */
     static final Object DEVICE_LOCK = new Object();
 
     private static final Deque<Long> FAILURES = new ArrayDeque<>();
@@ -100,6 +108,26 @@ public final class SyncAuthService {
             out[i] = (byte) ((hi << 4) | lo);
         }
         return out;
+    }
+
+    /**
+     * Replaces control characters and line/paragraph separators with {@code ?}
+     * and bounds length, so untrusted values cannot forge audit log lines.
+     */
+    static String sanitizeForLog(String value) {
+        if (value == null) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(Math.min(value.length(), MAX_LOG_VALUE_LENGTH));
+        for (int i = 0; i < value.length() && sb.length() < MAX_LOG_VALUE_LENGTH; i++) {
+            char c = value.charAt(i);
+            if (Character.isISOControl(c) || c == '\u2028' || c == '\u2029') {
+                sb.append('?');
+            } else {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
     }
 
     /** Trims, removes dashes and whitespace, and uppercases an enrollment code. */
@@ -176,17 +204,22 @@ public final class SyncAuthService {
             return new JSONObject().element("status", "ERROR").element("message", "plugin not ready");
         }
         synchronized (DEVICE_LOCK) {
-            EnrollmentCode previous = store.getEnrollmentCode();
-            store.setEnrollmentCodeNoSave(code);
-            try {
-                store.save();
-            } catch (IOException e) {
-                store.setEnrollmentCodeNoSave(previous);
-                return new JSONObject().element("status", "ERROR")
-                        .element("message", "failed to persist enrollment code: " + e.getMessage());
+            // Hold the store monitor across the read-modify-save-rollback so no
+            // concurrent reader or save can observe or persist transient state.
+            synchronized (store) {
+                EnrollmentCode previous = store.getEnrollmentCode();
+                store.setEnrollmentCodeNoSave(code);
+                try {
+                    store.save();
+                } catch (IOException e) {
+                    store.setEnrollmentCodeNoSave(previous);
+                    LOGGER.warning("Script Sync: failed to persist enrollment code for user="
+                            + sanitizeForLog(adminId) + ": " + e.getMessage());
+                    return error("failed to persist enrollment code");
+                }
             }
         }
-        LOGGER.info(() -> "Script Sync: user=" + adminId + " generated an enrollment code expiring at "
+        LOGGER.info("Script Sync: user=" + sanitizeForLog(adminId) + " generated an enrollment code expiring at "
                 + code.getExpiresAt());
         return new JSONObject().element("status", "OK").element("code", formatCode(canonical))
                 .element("expiresAt", code.getExpiresAt());
@@ -201,8 +234,9 @@ public final class SyncAuthService {
             return "deviceName exceeds " + MAX_DEVICE_NAME_LENGTH + " characters";
         }
         for (int i = 0; i < name.length(); i++) {
-            if (Character.isISOControl(name.charAt(i))) {
-                return "deviceName must not contain control characters";
+            char c = name.charAt(i);
+            if (Character.isISOControl(c) || c == '\u2028' || c == '\u2029') {
+                return "deviceName must not contain control characters or line separators";
             }
         }
         return null;
@@ -243,54 +277,63 @@ public final class SyncAuthService {
             return error("plugin not ready");
         }
         synchronized (DEVICE_LOCK) {
-            EnrollmentCode stored = store.getEnrollmentCode();
-            long now = System.currentTimeMillis();
-            boolean matches = stored != null
-                    && stored.getConsumedAt() == 0
-                    && stored.getExpiresAt() > now
-                    && constantTimeEqualsHex(codeHash, stored.getCodeHash());
-            if (!matches) {
-                return new JSONObject().element("status", "INVALID_CODE")
-                        .element("message", "enrollment code is invalid, expired, or already used");
-            }
-            SyncDevice purged = null;
-            if (store.deviceCount() >= MAX_DEVICES) {
-                SyncDevice oldest = store.oldestRevokedDevice();
-                if (oldest == null) {
-                    return new JSONObject().element("status", "DEVICE_LIMIT_REACHED")
-                            .element("message", "device limit reached (" + MAX_DEVICES
-                                    + "); revoke unused devices first");
+            SyncDevice device;
+            String token;
+            // Hold the store monitor across the whole read-modify-save-rollback
+            // so the device, purged entry and consumedAt become visible and are
+            // persisted atomically with respect to other saves and readers.
+            synchronized (store) {
+                EnrollmentCode stored = store.getEnrollmentCode();
+                long now = System.currentTimeMillis();
+                boolean matches = stored != null
+                        && stored.getConsumedAt() == 0
+                        && stored.getExpiresAt() > now
+                        && constantTimeEqualsHex(codeHash, stored.getCodeHash());
+                if (!matches) {
+                    return new JSONObject().element("status", "INVALID_CODE")
+                            .element("message", "enrollment code is invalid, expired, or already used");
                 }
-                store.removeDeviceNoSave(oldest.getId());
-                purged = oldest;
-            }
-            String token = generateToken();
-            SyncDevice device = new SyncDevice();
-            device.setId(java.util.UUID.randomUUID().toString());
-            device.setName(deviceName);
-            device.setTokenHash(sha256Hex(token));
-            device.setCreatedAt(now);
-            device.setCreatedBy(stored.getCreatedBy());
-            device.setRevoked(false);
-            device.setRevokedAt(0L);
-            device.setRevokedBy("");
-            device.setLastUsedAt(0L);
-            store.putDeviceNoSave(device);
-            long previousConsumedAt = stored.getConsumedAt();
-            stored.setConsumedAt(now);
-            try {
-                store.save();
-            } catch (IOException e) {
-                store.removeDeviceNoSave(device.getId());
-                stored.setConsumedAt(previousConsumedAt);
-                if (purged != null) {
-                    store.putDeviceNoSave(purged);
+                SyncDevice purged = null;
+                if (store.deviceCount() >= MAX_DEVICES) {
+                    SyncDevice oldest = store.oldestRevokedDevice();
+                    if (oldest == null) {
+                        return new JSONObject().element("status", "DEVICE_LIMIT_REACHED")
+                                .element("message", "device limit reached (" + MAX_DEVICES
+                                        + "); revoke unused devices first");
+                    }
+                    store.removeDeviceNoSave(oldest.getId());
+                    purged = oldest;
                 }
-                return error("failed to persist enrollment: " + e.getMessage());
+                token = generateToken();
+                device = new SyncDevice();
+                device.setId(java.util.UUID.randomUUID().toString());
+                device.setName(deviceName);
+                device.setTokenHash(sha256Hex(token));
+                device.setCreatedAt(now);
+                device.setCreatedBy(stored.getCreatedBy());
+                device.setRevoked(false);
+                device.setRevokedAt(0L);
+                device.setRevokedBy("");
+                device.setLastUsedAt(0L);
+                store.putDeviceNoSave(device);
+                long previousConsumedAt = stored.getConsumedAt();
+                stored.setConsumedAt(now);
+                try {
+                    store.save();
+                } catch (IOException e) {
+                    store.removeDeviceNoSave(device.getId());
+                    stored.setConsumedAt(previousConsumedAt);
+                    if (purged != null) {
+                        store.putDeviceNoSave(purged);
+                    }
+                    LOGGER.warning("Script Sync: failed to persist enrollment for device="
+                            + sanitizeForLog(deviceName) + ": " + e.getMessage());
+                    return error("failed to persist enrollment");
+                }
+                LOGGER.info("Script Sync: device enrolled id=" + device.getId() + " name="
+                        + sanitizeForLog(device.getName()) + " createdBy="
+                        + sanitizeForLog(stored.getCreatedBy()) + " remote=" + sanitizeForLog(remoteAddress));
             }
-            LOGGER.info(() -> "Script Sync: device enrolled id=" + device.getId() + " name=" + device.getName()
-                    + " createdBy=" + stored.getCreatedBy() + " remote="
-                    + (remoteAddress == null ? "" : remoteAddress));
             return new JSONObject().element("status", "ENROLLED")
                     .element("deviceId", device.getId())
                     .element("deviceName", device.getName())
@@ -327,23 +370,35 @@ public final class SyncAuthService {
         }
         String hash = sha256Hex(token);
         synchronized (DEVICE_LOCK) {
-            SyncDevice device = store.findActiveDeviceByTokenHash(hash);
-            if (device == null) {
-                return null;
-            }
-            long now = System.currentTimeMillis();
-            device.setLastUsedAt(now);
-            Long lastPersisted = LAST_USED_PERSISTED.get(device.getId());
-            if (lastPersisted == null || now - lastPersisted >= LAST_USED_SAVE_INTERVAL_MS) {
-                LAST_USED_PERSISTED.put(device.getId(), now);
-                try {
-                    store.save();
-                } catch (IOException e) {
-                    LOGGER.warning(() -> "Script Sync: failed to persist lastUsedAt for device "
-                            + device.getId() + ": " + e.getMessage());
+            synchronized (store) {
+                SyncDevice device = store.findActiveDeviceByTokenHash(hash);
+                if (device == null) {
+                    return null;
                 }
+                long now = System.currentTimeMillis();
+                store.touchDeviceNoSave(device.getId(), now);
+                Long lastPersisted = LAST_USED_PERSISTED.get(device.getId());
+                if (lastPersisted == null || now - lastPersisted >= LAST_USED_SAVE_INTERVAL_MS) {
+                    try {
+                        store.save();
+                        // Record the persisted timestamp only on success so a
+                        // failed save is retried on a later request, and drop
+                        // entries for devices that no longer exist.
+                        LAST_USED_PERSISTED.put(device.getId(), now);
+                        if (LAST_USED_PERSISTED.size() > store.deviceCount()) {
+                            for (String id : LAST_USED_PERSISTED.keySet().toArray(new String[0])) {
+                                if (store.findDevice(id) == null) {
+                                    LAST_USED_PERSISTED.remove(id);
+                                }
+                            }
+                        }
+                    } catch (IOException e) {
+                        LOGGER.warning("Script Sync: failed to persist lastUsedAt for device "
+                                + device.getId() + ": " + e.getMessage());
+                    }
+                }
+                return SyncActor.device(device.getId(), device.getName());
             }
-            return SyncActor.device(device.getId(), device.getName());
         }
     }
 
@@ -378,34 +433,41 @@ public final class SyncAuthService {
             return error("plugin not ready");
         }
         String id = deviceId.trim();
+        if (id.length() > MAX_DEVICE_ID_LENGTH) {
+            return badRequest("deviceId is invalid");
+        }
         synchronized (DEVICE_LOCK) {
-            SyncDevice device = store.findDevice(id);
-            if (device == null) {
-                return new JSONObject().element("status", "DEVICE_NOT_FOUND")
-                        .element("message", "unknown device id " + id);
-            }
-            if (device.isRevoked()) {
+            synchronized (store) {
+                SyncDevice device = store.findDevice(id);
+                if (device == null) {
+                    return new JSONObject().element("status", "DEVICE_NOT_FOUND")
+                            .element("message", "unknown device id " + id);
+                }
+                if (device.isRevoked()) {
+                    return new JSONObject().element("status", "REVOKED").element("deviceId", id)
+                            .element("alreadyRevoked", true);
+                }
+                long now = System.currentTimeMillis();
+                long previousRevokedAt = device.getRevokedAt();
+                String previousRevokedBy = device.getRevokedBy();
+                device.setRevoked(true);
+                device.setRevokedAt(now);
+                device.setRevokedBy(adminId == null ? "" : adminId);
+                try {
+                    store.save();
+                } catch (IOException e) {
+                    device.setRevoked(false);
+                    device.setRevokedAt(previousRevokedAt);
+                    device.setRevokedBy(previousRevokedBy);
+                    LOGGER.warning("Script Sync: failed to persist revocation for device id="
+                            + device.getId() + ": " + e.getMessage());
+                    return error("failed to persist revocation");
+                }
+                LOGGER.info("Script Sync: user=" + sanitizeForLog(adminId) + " revoked device id="
+                        + device.getId() + " name=" + sanitizeForLog(device.getName()));
                 return new JSONObject().element("status", "REVOKED").element("deviceId", id)
-                        .element("alreadyRevoked", true);
+                        .element("alreadyRevoked", false);
             }
-            long now = System.currentTimeMillis();
-            long previousRevokedAt = device.getRevokedAt();
-            String previousRevokedBy = device.getRevokedBy();
-            device.setRevoked(true);
-            device.setRevokedAt(now);
-            device.setRevokedBy(adminId == null ? "" : adminId);
-            try {
-                store.save();
-            } catch (IOException e) {
-                device.setRevoked(false);
-                device.setRevokedAt(previousRevokedAt);
-                device.setRevokedBy(previousRevokedBy);
-                return error("failed to persist revocation: " + e.getMessage());
-            }
-            LOGGER.info(() -> "Script Sync: user=" + adminId + " revoked device id=" + device.getId()
-                    + " name=" + device.getName());
-            return new JSONObject().element("status", "REVOKED").element("deviceId", id)
-                    .element("alreadyRevoked", false);
         }
     }
 }

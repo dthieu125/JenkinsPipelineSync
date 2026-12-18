@@ -7,10 +7,16 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
-import java.util.List;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import net.sf.json.JSONObject;
 import org.junit.Before;
 import org.junit.Rule;
@@ -278,6 +284,10 @@ public class DeviceEnrollmentTest {
         assertEquals("BAD_REQUEST", SyncAuthService.enroll(code, repeat('n', 129), "127.0.0.1").getString("status"));
         assertEquals("BAD_REQUEST",
                 SyncAuthService.enroll(code, "bad\u0007name", "127.0.0.1").getString("status"));
+        assertEquals("BAD_REQUEST",
+                SyncAuthService.enroll(code, "bad\u2028name", "127.0.0.1").getString("status"));
+        assertEquals("BAD_REQUEST",
+                SyncAuthService.enroll(code, "bad\u2029name", "127.0.0.1").getString("status"));
         assertEquals("BAD_REQUEST", SyncAuthService.enroll("short", "DEV", "127.0.0.1").getString("status"));
         // Malformed values and bad names must neither consume the code nor count as failures.
         JSONObject ok = SyncAuthService.enroll(code, "Máy-Ω", "127.0.0.1");
@@ -319,6 +329,51 @@ public class DeviceEnrollmentTest {
 
         assertEquals("DEVICE_NOT_FOUND", SyncAuthService.revoke("missing-id", "admin").getString("status"));
         assertEquals("BAD_REQUEST", SyncAuthService.revoke("  ", "admin").getString("status"));
+        assertEquals("BAD_REQUEST", SyncAuthService.revoke(repeat('x', 65), "admin").getString("status"));
+    }
+
+    @Test
+    public void sanitizeForLogStripsControlAndLineSeparatorsAndBoundsLength() {
+        assertEquals("a?b?c?d?", SyncAuthService.sanitizeForLog("a\nb\u2028c\u2029d\r"));
+        assertEquals("", SyncAuthService.sanitizeForLog(null));
+        assertEquals(128, SyncAuthService.sanitizeForLog(repeat('x', 200)).length());
+    }
+
+    @Test
+    public void concurrentEnrollWithSameCodeYieldsExactlyOneSuccess() throws Exception {
+        String code = SyncAuthService.createEnrollmentCode("admin").getString("code");
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch go = new CountDownLatch(1);
+        Callable<JSONObject> task = () -> {
+            ready.countDown();
+            go.await(5, TimeUnit.SECONDS);
+            return SyncAuthService.enroll(code, "WORKSTATION-01", "127.0.0.1");
+        };
+        try {
+            Future<JSONObject> first = pool.submit(task);
+            Future<JSONObject> second = pool.submit(task);
+            assertTrue("workers did not start", ready.await(5, TimeUnit.SECONDS));
+            go.countDown();
+            JSONObject resultA = first.get(30, TimeUnit.SECONDS);
+            JSONObject resultB = second.get(30, TimeUnit.SECONDS);
+
+            int enrolled = 0;
+            int invalid = 0;
+            for (JSONObject result : new JSONObject[] {resultA, resultB}) {
+                String status = result.getString("status");
+                if ("ENROLLED".equals(status)) {
+                    enrolled++;
+                } else if ("INVALID_CODE".equals(status)) {
+                    invalid++;
+                }
+            }
+            assertEquals("exactly one request must enroll", 1, enrolled);
+            assertEquals("the other request must be rejected", 1, invalid);
+            assertEquals(1, PluginImpl.get().deviceCount());
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     @Test
