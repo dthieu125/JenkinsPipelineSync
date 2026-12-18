@@ -3,6 +3,7 @@ package io.jenkins.plugins.pipelinesync;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import org.junit.Rule;
 import org.junit.Test;
@@ -26,5 +27,19 @@ public class DeviceEnrollmentTest {
         assertEquals("WORKSTATION-01", device.getName());
         assertFalse(device.isRevoked());
         assertNull(device.getRevokedBy());
+    }
+
+    @Test
+    public void enrollmentCodeTracksExpiryAndConsumption() {
+        EnrollmentCode code = new EnrollmentCode();
+        code.setCodeHash("bbbb");
+        code.setCreatedAt(1000L);
+        code.setExpiresAt(901000L);
+        code.setCreatedBy("admin");
+        code.setConsumedAt(0L);
+        assertEquals(901000L, code.getExpiresAt());
+        assertEquals(0L, code.getConsumedAt());
+        code.setConsumedAt(500L);
+        assertTrue(code.getConsumedAt() > 0);
     }
 }
