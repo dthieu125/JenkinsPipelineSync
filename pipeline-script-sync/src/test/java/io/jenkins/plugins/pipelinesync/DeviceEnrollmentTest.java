@@ -289,6 +289,53 @@ public class DeviceEnrollmentTest {
         assertEquals("ENROLLED", SyncAuthService.enroll(code2, "ok", "127.0.0.1").getString("status"));
     }
 
+    @Test
+    public void revokeBlocksImmediately() {
+        String code = SyncAuthService.createEnrollmentCode("admin").getString("code");
+        JSONObject enrolled = SyncAuthService.enroll(code, "WORKSTATION-01", "127.0.0.1");
+        String deviceId = enrolled.getString("deviceId");
+        String token = enrolled.getString("token");
+
+        SyncActor actor = SyncAuthService.authenticate(token);
+        assertNotNull(actor);
+        assertTrue(actor.isDevice());
+        assertEquals(deviceId, actor.getDeviceId());
+
+        JSONObject revoked = SyncAuthService.revoke(deviceId, "admin");
+        assertEquals("REVOKED", revoked.getString("status"));
+        assertEquals(deviceId, revoked.getString("deviceId"));
+        assertFalse(revoked.getBoolean("alreadyRevoked"));
+
+        assertNull(SyncAuthService.authenticate(token));
+        SyncDevice device = PluginImpl.get().findDevice(deviceId);
+        assertTrue(device.isRevoked());
+        assertTrue(device.getRevokedAt() > 0);
+        assertEquals("admin", device.getRevokedBy());
+
+        JSONObject again = SyncAuthService.revoke(deviceId, "admin");
+        assertEquals("REVOKED", again.getString("status"));
+        assertTrue(again.getBoolean("alreadyRevoked"));
+        assertEquals(device.getRevokedAt(), PluginImpl.get().findDevice(deviceId).getRevokedAt());
+
+        assertEquals("DEVICE_NOT_FOUND", SyncAuthService.revoke("missing-id", "admin").getString("status"));
+        assertEquals("BAD_REQUEST", SyncAuthService.revoke("  ", "admin").getString("status"));
+    }
+
+    @Test
+    public void lastUsedAtUpdatesInMemory() {
+        String code = SyncAuthService.createEnrollmentCode("admin").getString("code");
+        JSONObject enrolled = SyncAuthService.enroll(code, "WORKSTATION-01", "127.0.0.1");
+        assertEquals(0L, PluginImpl.get().findDevice(enrolled.getString("deviceId")).getLastUsedAt());
+
+        assertNotNull(SyncAuthService.authenticate(enrolled.getString("token")));
+        assertTrue(PluginImpl.get().findDevice(enrolled.getString("deviceId")).getLastUsedAt() > 0);
+
+        assertNull(SyncAuthService.authenticate(null));
+        assertNull(SyncAuthService.authenticate("pss_does-not-exist"));
+        assertNull(SyncAuthService.authenticate("pss_" + repeat('A', 200)));
+        assertNull(SyncAuthService.authenticate("not-a-device-token"));
+    }
+
     private static String repeat(char c, int count) {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < count; i++) {

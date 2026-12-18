@@ -306,4 +306,106 @@ public final class SyncAuthService {
     private static JSONObject error(String message) {
         return new JSONObject().element("status", "ERROR").element("message", message);
     }
+
+    /**
+     * Authenticates a raw device token against active devices. Returns the
+     * device actor or null. Updates lastUsedAt in memory and persists it at most
+     * once per five minutes per device; a persistence failure is logged and does
+     * not reject the request.
+     */
+    public static SyncActor authenticate(String rawToken) {
+        if (rawToken == null) {
+            return null;
+        }
+        String token = rawToken.trim();
+        if (token.isEmpty() || token.length() > MAX_TOKEN_HEADER_LENGTH || !token.startsWith(TOKEN_PREFIX)) {
+            return null;
+        }
+        PluginImpl store = PluginImpl.get();
+        if (store == null) {
+            return null;
+        }
+        String hash = sha256Hex(token);
+        synchronized (DEVICE_LOCK) {
+            SyncDevice device = store.findActiveDeviceByTokenHash(hash);
+            if (device == null) {
+                return null;
+            }
+            long now = System.currentTimeMillis();
+            device.setLastUsedAt(now);
+            Long lastPersisted = LAST_USED_PERSISTED.get(device.getId());
+            if (lastPersisted == null || now - lastPersisted >= LAST_USED_SAVE_INTERVAL_MS) {
+                LAST_USED_PERSISTED.put(device.getId(), now);
+                try {
+                    store.save();
+                } catch (IOException e) {
+                    LOGGER.warning(() -> "Script Sync: failed to persist lastUsedAt for device "
+                            + device.getId() + ": " + e.getMessage());
+                }
+            }
+            return SyncActor.device(device.getId(), device.getName());
+        }
+    }
+
+    /** Caller must hold {@link #DEVICE_LOCK}. */
+    static boolean isDeviceActiveLocked(String deviceId) {
+        PluginImpl store = PluginImpl.get();
+        if (store == null) {
+            return false;
+        }
+        SyncDevice device = store.findDevice(deviceId);
+        return device != null && !device.isRevoked();
+    }
+
+    /** Re-checks that a device exists and is not revoked under DEVICE_LOCK. */
+    public static boolean isDeviceActive(String deviceId) {
+        synchronized (DEVICE_LOCK) {
+            return isDeviceActiveLocked(deviceId);
+        }
+    }
+
+    /**
+     * Revokes a device. Idempotent for already-revoked devices (no timestamp
+     * change). On persistence failure restores the previous values in memory
+     * and writes no audit line.
+     */
+    public static JSONObject revoke(String deviceId, String adminId) {
+        if (deviceId == null || deviceId.trim().isEmpty()) {
+            return badRequest("deviceId is required");
+        }
+        PluginImpl store = PluginImpl.get();
+        if (store == null) {
+            return error("plugin not ready");
+        }
+        String id = deviceId.trim();
+        synchronized (DEVICE_LOCK) {
+            SyncDevice device = store.findDevice(id);
+            if (device == null) {
+                return new JSONObject().element("status", "DEVICE_NOT_FOUND")
+                        .element("message", "unknown device id " + id);
+            }
+            if (device.isRevoked()) {
+                return new JSONObject().element("status", "REVOKED").element("deviceId", id)
+                        .element("alreadyRevoked", true);
+            }
+            long now = System.currentTimeMillis();
+            long previousRevokedAt = device.getRevokedAt();
+            String previousRevokedBy = device.getRevokedBy();
+            device.setRevoked(true);
+            device.setRevokedAt(now);
+            device.setRevokedBy(adminId == null ? "" : adminId);
+            try {
+                store.save();
+            } catch (IOException e) {
+                device.setRevoked(false);
+                device.setRevokedAt(previousRevokedAt);
+                device.setRevokedBy(previousRevokedBy);
+                return error("failed to persist revocation: " + e.getMessage());
+            }
+            LOGGER.info(() -> "Script Sync: user=" + adminId + " revoked device id=" + device.getId()
+                    + " name=" + device.getName());
+            return new JSONObject().element("status", "REVOKED").element("deviceId", id)
+                    .element("alreadyRevoked", false);
+        }
+    }
 }
