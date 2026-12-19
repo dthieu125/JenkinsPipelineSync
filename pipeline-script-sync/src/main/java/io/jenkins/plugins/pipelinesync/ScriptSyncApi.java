@@ -136,7 +136,13 @@ public class ScriptSyncApi implements UnprotectedRootAction {
     /** POST /script-sync-api/push — apply pending change by id, or push script directly. */
     @POST
     public void doPush(StaplerRequest req, StaplerResponse rsp) throws IOException {
-        Jenkins.get().checkPermission(Jenkins.ADMINISTER);
+        SyncActor actor = resolveActor(req, rsp);
+        if (actor == null) {
+            return;
+        }
+        if (!requireAdmin(actor, rsp)) {
+            return;
+        }
         JSONObject body;
         try {
             body = readJson(req);
@@ -157,7 +163,13 @@ public class ScriptSyncApi implements UnprotectedRootAction {
     /** POST /script-sync-api/dismiss — drop a pending change. */
     @POST
     public void doDismiss(StaplerRequest req, StaplerResponse rsp) throws IOException {
-        Jenkins.get().checkPermission(Jenkins.ADMINISTER);
+        SyncActor actor = resolveActor(req, rsp);
+        if (actor == null) {
+            return;
+        }
+        if (!requireAdmin(actor, rsp)) {
+            return;
+        }
         JSONObject body;
         try {
             body = readJson(req);
@@ -167,6 +179,40 @@ public class ScriptSyncApi implements UnprotectedRootAction {
         }
         JSONObject result = SyncService.dismiss(p(body, "id"));
         respondJson(rsp, statusCodeFor(result), result);
+    }
+
+    /** POST /script-sync-api/revoke — admin-only device revocation. */
+    @POST
+    public void doRevoke(StaplerRequest req, StaplerResponse rsp) throws IOException {
+        SyncActor actor = resolveActor(req, rsp);
+        if (actor == null) {
+            return;
+        }
+        if (!requireAdmin(actor, rsp)) {
+            return;
+        }
+        JSONObject body;
+        try {
+            body = readJson(req);
+        } catch (ApiException e) {
+            respondError(rsp, e.status, e.code, e.getMessage());
+            return;
+        }
+        JSONObject result = SyncAuthService.revoke(stringField(body, "deviceId"), SyncService.currentUserId());
+        int status = statusCodeFor(result);
+        if ("ERROR".equals(result.optString("status"))) {
+            status = 500;
+        }
+        respondJson(rsp, status, result);
+    }
+
+    /** Device actors get 403 FORBIDDEN with an explanatory message. */
+    private static boolean requireAdmin(SyncActor actor, StaplerResponse rsp) throws IOException {
+        if (actor.isDevice()) {
+            respondError(rsp, 403, "FORBIDDEN", "device tokens cannot perform this action; use an admin session or API token");
+            return false;
+        }
+        return true;
     }
 
     /**
@@ -202,15 +248,23 @@ public class ScriptSyncApi implements UnprotectedRootAction {
         switch (result.optString("status")) {
             case "JOB_NOT_FOUND":
             case "NOT_FOUND":
+            case "DEVICE_NOT_FOUND":
                 return 404;
             case "UNSUPPORTED":
             case "NOT_ACTIONABLE":
             case "LIMIT_REACHED":
+            case "DEVICE_LIMIT_REACHED":
                 return 409;
             case "TOO_LARGE":
                 return 413;
             case "UNAUTHORIZED":
+            case "INVALID_CODE":
                 return 401;
+            case "FORBIDDEN":
+                return 403;
+            case "TOO_MANY_ATTEMPTS":
+                return 429;
+            case "BAD_REQUEST":
             case "ERROR":
                 return 400;
             default:

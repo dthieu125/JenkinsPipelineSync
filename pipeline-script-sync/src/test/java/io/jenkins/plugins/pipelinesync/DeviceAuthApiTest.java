@@ -80,7 +80,6 @@ public class DeviceAuthApiTest {
         WebRequest req = request(r, path, HttpMethod.POST);
         req.setAdditionalHeader("Content-Type", "application/json");
         req.setRequestBody(json);
-        wc.addCrumb(req);
         return wc.getPage(req).getWebResponse();
     }
 
@@ -153,5 +152,66 @@ public class DeviceAuthApiTest {
         assertEquals(401, response.getStatusCode());
         assertEquals("UNAUTHORIZED", json(response).getString("status"));
         assertTrue(json(response).has("message"));
+    }
+
+    @Test
+    public void deviceCannotPushDismissOrRevoke() throws Exception {
+        WorkflowJob job = createJob("demo");
+        String token = enrollDevice("WORKSTATION-01");
+        String changeId = SyncService.report("demo", UPDATED, "demo.groovy", null, "admin").getString("id");
+        String deviceId = PluginImpl.get().listDevices().get(0).getId();
+        JenkinsRule.WebClient wc = anonymousClient();
+
+        WebResponse push = postJson(wc, r, "script-sync-api/push",
+                new JSONObject().element("id", changeId).toString(), token);
+        assertEquals(403, push.getStatusCode());
+        assertEquals("FORBIDDEN", json(push).getString("status"));
+        assertTrue(json(push).getString("message").toLowerCase().contains("device"));
+
+        WebResponse dismiss = postJson(wc, r, "script-sync-api/dismiss",
+                new JSONObject().element("id", changeId).toString(), token);
+        assertEquals(403, dismiss.getStatusCode());
+        assertEquals("FORBIDDEN", json(dismiss).getString("status"));
+
+        WebResponse revoke = postJson(wc, r, "script-sync-api/revoke",
+                new JSONObject().element("deviceId", deviceId).toString(), token);
+        assertEquals(403, revoke.getStatusCode());
+        assertEquals("FORBIDDEN", json(revoke).getString("status"));
+
+        assertEquals(ChangeStatus.PENDING, PluginImpl.get().get(changeId).getStatus());
+        assertFalse(PluginImpl.get().findDevice(deviceId).isRevoked());
+        assertEquals(INITIAL, SyncService.currentScript(job));
+    }
+
+    @Test
+    public void adminCanRevokeDeviceThroughApi() throws Exception {
+        String token = enrollDevice("WORKSTATION-01");
+        String deviceId = PluginImpl.get().listDevices().get(0).getId();
+        JenkinsRule.WebClient admin = r.createWebClient();
+        admin.setThrowExceptionOnFailingStatusCode(false);
+        admin.login("admin");
+
+        WebResponse revoke = postJsonAdmin(admin, r, "script-sync-api/revoke",
+                new JSONObject().element("deviceId", deviceId).toString());
+        assertEquals(200, revoke.getStatusCode());
+        JSONObject body = json(revoke);
+        assertEquals("REVOKED", body.getString("status"));
+        assertEquals(deviceId, body.getString("deviceId"));
+        assertFalse(body.getBoolean("alreadyRevoked"));
+        assertEquals(401, get(anonymousClient(), r, "script-sync-api/jobs", token).getStatusCode());
+
+        WebResponse again = postJsonAdmin(admin, r, "script-sync-api/revoke",
+                new JSONObject().element("deviceId", deviceId).toString());
+        assertEquals(200, again.getStatusCode());
+        assertTrue(json(again).getBoolean("alreadyRevoked"));
+
+        WebResponse unknown = postJsonAdmin(admin, r, "script-sync-api/revoke",
+                new JSONObject().element("deviceId", "missing-device").toString());
+        assertEquals(404, unknown.getStatusCode());
+        assertEquals("DEVICE_NOT_FOUND", json(unknown).getString("status"));
+
+        WebResponse blank = postJsonAdmin(admin, r, "script-sync-api/revoke", "{}");
+        assertEquals(400, blank.getStatusCode());
+        assertEquals("BAD_REQUEST", json(blank).getString("status"));
     }
 }
