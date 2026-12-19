@@ -443,6 +443,37 @@ public class DeviceEnrollmentTest {
         assertEquals("ENROLLED", SyncAuthService.enroll(code, "DEV", "127.0.0.1").getString("status"));
     }
 
+    @Test
+    public void successfulEnrollmentClearsFailureHistory() {
+        String wrong = "AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH";
+        String code = SyncAuthService.createEnrollmentCode("admin").getString("code");
+        for (int i = 0; i < SyncAuthService.MAX_ENROLLMENT_FAILURES - 1; i++) {
+            assertEquals("INVALID_CODE", SyncAuthService.enroll(wrong, "DEV", "127.0.0.1").getString("status"));
+        }
+        assertEquals("ENROLLED", SyncAuthService.enroll(code, "DEV", "127.0.0.1").getString("status"));
+
+        // The nine prior failures were cleared, so one new mistake does not
+        // leave the admin one mistype from lockout.
+        String nextCode = SyncAuthService.createEnrollmentCode("admin").getString("code");
+        assertEquals("INVALID_CODE", SyncAuthService.enroll(wrong, "DEV2", "127.0.0.1").getString("status"));
+        assertEquals("ENROLLED", SyncAuthService.enroll(nextCode, "DEV2", "127.0.0.1").getString("status"));
+    }
+
+    @Test
+    public void enrollmentThrottleWindowExpires() {
+        String wrong = "AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH";
+        String code = SyncAuthService.createEnrollmentCode("admin").getString("code");
+        long now = System.currentTimeMillis();
+        for (int i = 0; i < SyncAuthService.MAX_ENROLLMENT_FAILURES; i++) {
+            assertEquals("INVALID_CODE",
+                    SyncAuthService.enroll(wrong, "DEV", "127.0.0.1", now).getString("status"));
+        }
+        assertEquals("TOO_MANY_ATTEMPTS",
+                SyncAuthService.enroll(code, "DEV", "127.0.0.1", now + 1).getString("status"));
+        assertEquals("ENROLLED", SyncAuthService.enroll(code, "DEV", "127.0.0.1",
+                now + SyncAuthService.FAILED_ENROLLMENT_WINDOW_MS).getString("status"));
+    }
+
     private static String repeat(char c, int count) {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < count; i++) {

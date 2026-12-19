@@ -1,6 +1,8 @@
 package io.jenkins.plugins.pipelinesync;
 
 import hudson.model.User;
+import hudson.security.ACL;
+import hudson.security.ACLContext;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -177,11 +179,17 @@ public final class SyncService {
 
     /**
      * Records a local change for review for an already authenticated actor.
-     * Idempotent: re-reporting an identical proposed script refreshes the
-     * existing entry instead of duplicating it. For device actors, revocation
-     * is re-checked under {@link SyncAuthService#DEVICE_LOCK} while
-     * {@link #MUTATION_LOCK} is held, immediately before {@code store.save()}.
-     * Revocation only takes DEVICE_LOCK, so this lock order cannot deadlock.
+     * Idempotent per reporter: re-reporting an identical proposed script as the
+     * same authenticated reporter refreshes that reporter's existing entry
+     * instead of duplicating it. A different actor reporting the same proposed
+     * script leaves the original entry and its attribution untouched.
+     *
+     * <p>For device actors, revocation is checked under
+     * {@link SyncAuthService#DEVICE_LOCK} while {@link #MUTATION_LOCK} is held,
+     * before the change is computed and saved. Because DEVICE_LOCK stays held
+     * until after {@code store.save()}, revocation cannot interleave with the
+     * check or the save. Revocation only takes DEVICE_LOCK and the store
+     * monitor, so this lock order cannot deadlock.</p>
      */
     static JSONObject reportAs(SyncActor actor, String jobFullName, String proposedScript,
                                String localPath, String note) {
@@ -203,12 +211,27 @@ public final class SyncService {
         }
     }
 
+    /**
+     * Finds a job on behalf of an actor. Device actors are authorized by their
+     * token rather than Jenkins item permissions, so only this lookup runs with
+     * SYSTEM's read context. This helper must never call admin checks or
+     * admin-only entry points.
+     */
+    private static WorkflowJob findJobForActor(SyncActor actor, String jobFullName) {
+        if (actor.isDevice()) {
+            try (ACLContext ignored = ACL.as2(ACL.SYSTEM2)) {
+                return findJob(jobFullName);
+            }
+        }
+        return findJob(jobFullName);
+    }
+
     /** Report body. Caller holds MUTATION_LOCK (and DEVICE_LOCK for devices). */
     private static JSONObject reportLocked(SyncActor actor, String jobFullName, String proposedScript,
                                            String localPath, String note) {
         String reporterId = actor.getReportedBy();
         JSONObject result = new JSONObject();
-        WorkflowJob job = findJob(jobFullName);
+        WorkflowJob job = findJobForActor(actor, jobFullName);
         if (job == null) {
             return result.element("status", "JOB_NOT_FOUND")
                     .element("message", "no pipeline job named " + jobFullName);
@@ -244,11 +267,29 @@ public final class SyncService {
             return result.element("status", "UNCHANGED").element("jobFullName", job.getFullName());
         }
         PendingChange change = null;
+        PendingChange foreign = null;
         for (PendingChange c : store.listForJob(job.getFullName())) {
-            if (PluginImpl.isActionable(c) && proposedHash.equals(c.getProposedHash())) {
+            if (!PluginImpl.isActionable(c) || !proposedHash.equals(c.getProposedHash())) {
+                continue;
+            }
+            if (reporterId.equals(c.getReportedBy())) {
                 change = c;
                 break;
             }
+            if (foreign == null) {
+                foreign = c;
+            }
+        }
+        if (change == null && foreign != null) {
+            // Another reporter already proposed this exact script. Keep that
+            // entry and its attribution untouched: only its original reporter
+            // may refresh it. Return the existing pending change as-is.
+            JSONArray diff = toJsonLines(DiffService.unifiedDiff(current, proposedScript, 3));
+            return result.element("status", "REPORTED").element("id", foreign.getId())
+                    .element("jobFullName", job.getFullName()).element("created", false)
+                    .element("rebased", false)
+                    .element("baseHash", currentHash).element("proposedHash", proposedHash)
+                    .element("unifiedDiff", diff);
         }
         boolean created = change == null;
         boolean rebased = false;
@@ -280,13 +321,6 @@ public final class SyncService {
             change.setStatus(ChangeStatus.PENDING);
         }
         store.putNoSave(change);
-        if (actor.isDevice() && !SyncAuthService.isDeviceActiveLocked(actor.getDeviceId())) {
-            if (created) {
-                store.removeNoSave(change.getId());
-            }
-            return result.element("status", "UNAUTHORIZED")
-                    .element("message", "device is no longer active");
-        }
         try {
             store.save();
         } catch (IOException e) {

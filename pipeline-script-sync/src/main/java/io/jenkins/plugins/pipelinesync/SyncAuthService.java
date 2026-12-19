@@ -272,6 +272,11 @@ public final class SyncAuthService {
      * message.
      */
     public static JSONObject enroll(String rawCode, String rawDeviceName, String remoteAddress) {
+        return enroll(rawCode, rawDeviceName, remoteAddress, System.currentTimeMillis());
+    }
+
+    /** Package-private overload with an explicit clock for throttle-window tests. */
+    static JSONObject enroll(String rawCode, String rawDeviceName, String remoteAddress, long now) {
         String canonical = normalizeCode(rawCode);
         if (!CODE_PATTERN.matcher(canonical).matches()) {
             return badRequest("code must be 32 Crockford Base32 characters separated by dashes");
@@ -287,7 +292,6 @@ public final class SyncAuthService {
             return error("plugin not ready");
         }
         synchronized (DEVICE_LOCK) {
-            long now = System.currentTimeMillis();
             pruneFailures(now);
             if (FAILURES.size() >= MAX_ENROLLMENT_FAILURES) {
                 long remainingMs = FAILURES.peekFirst() + FAILED_ENROLLMENT_WINDOW_MS - now;
@@ -354,6 +358,9 @@ public final class SyncAuthService {
                         + sanitizeForLog(device.getName()) + " createdBy="
                         + sanitizeForLog(stored.getCreatedBy()) + " remote=" + sanitizeForLog(remoteAddress));
             }
+            // A successful enrollment clears prior failures so the admin is not
+            // left one mistype from lockout.
+            FAILURES.clear();
             return new JSONObject().element("status", "ENROLLED")
                     .element("deviceId", device.getId())
                     .element("deviceName", device.getName())

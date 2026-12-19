@@ -5,6 +5,7 @@ import hudson.model.UnprotectedRootAction;
 import hudson.security.ACL;
 import hudson.security.ACLContext;
 import java.io.IOException;
+import java.util.List;
 import jenkins.model.Jenkins;
 import net.sf.json.JSONArray;
 import net.sf.json.JSONObject;
@@ -53,13 +54,15 @@ public class ScriptSyncApi implements UnprotectedRootAction {
         if (actor == null) {
             return;
         }
+        List<WorkflowJob> jobs;
         try (ACLContext ignored = itemReadContext(actor)) {
-            JSONArray arr = new JSONArray();
-            for (WorkflowJob job : Jenkins.get().getAllItems(WorkflowJob.class)) {
-                arr.add(SyncService.describeJob(job));
-            }
-            respondJson(rsp, 200, new JSONObject().element("jobs", arr));
+            jobs = Jenkins.get().getAllItems(WorkflowJob.class);
         }
+        JSONArray arr = new JSONArray();
+        for (WorkflowJob job : jobs) {
+            arr.add(SyncService.describeJob(job));
+        }
+        respondJson(rsp, 200, new JSONObject().element("jobs", arr));
     }
 
     /** GET /script-sync-api/pull?job=... — the current inline script of one job. */
@@ -69,25 +72,26 @@ public class ScriptSyncApi implements UnprotectedRootAction {
             return;
         }
         String name = req.getParameter("job");
+        WorkflowJob job;
         try (ACLContext ignored = itemReadContext(actor)) {
-            WorkflowJob job = SyncService.findJob(name);
-            if (job == null) {
-                respondError(rsp, 404, "JOB_NOT_FOUND", "no pipeline job named " + name);
-                return;
-            }
-            String script = SyncService.currentScript(job);
-            if (script == null) {
-                respondError(rsp, 409, "UNSUPPORTED", "definitionType=" + SyncService.definitionType(job));
-                return;
-            }
-            JSONObject body = new JSONObject()
-                    .element("jobFullName", job.getFullName())
-                    .element("definitionType", SyncService.definitionType(job))
-                    .element("sandbox", SyncService.isSandbox(job))
-                    .element("scriptHash", SyncService.scriptHash(script))
-                    .element("script", script);
-            respondJson(rsp, 200, body);
+            job = SyncService.findJob(name);
         }
+        if (job == null) {
+            respondError(rsp, 404, "JOB_NOT_FOUND", "no pipeline job named " + name);
+            return;
+        }
+        String script = SyncService.currentScript(job);
+        if (script == null) {
+            respondError(rsp, 409, "UNSUPPORTED", "definitionType=" + SyncService.definitionType(job));
+            return;
+        }
+        JSONObject body = new JSONObject()
+                .element("jobFullName", job.getFullName())
+                .element("definitionType", SyncService.definitionType(job))
+                .element("sandbox", SyncService.isSandbox(job))
+                .element("scriptHash", SyncService.scriptHash(script))
+                .element("script", script);
+        respondJson(rsp, 200, body);
     }
 
     /** GET /script-sync-api/status?job=... — light-weight state for the watcher. */
@@ -97,14 +101,15 @@ public class ScriptSyncApi implements UnprotectedRootAction {
             return;
         }
         String name = req.getParameter("job");
+        WorkflowJob job;
         try (ACLContext ignored = itemReadContext(actor)) {
-            WorkflowJob job = SyncService.findJob(name);
-            if (job == null) {
-                respondError(rsp, 404, "JOB_NOT_FOUND", "no pipeline job named " + name);
-                return;
-            }
-            respondJson(rsp, 200, SyncService.describeJob(job));
+            job = SyncService.findJob(name);
         }
+        if (job == null) {
+            respondError(rsp, 404, "JOB_NOT_FOUND", "no pipeline job named " + name);
+            return;
+        }
+        respondJson(rsp, 200, SyncService.describeJob(job));
     }
 
     /** POST /script-sync-api/report — record a local change. */
@@ -122,14 +127,11 @@ public class ScriptSyncApi implements UnprotectedRootAction {
             return;
         }
         // reportedBy is derived from the authenticated actor; client fields are ignored.
-        JSONObject result;
-        try (ACLContext ignored = itemReadContext(actor)) {
-            result = SyncService.reportAs(actor,
-                    p(body, "jobFullName"),
-                    p(body, "script"),
-                    p(body, "localPath"),
-                    p(body, "note"));
-        }
+        JSONObject result = SyncService.reportAs(actor,
+                p(body, "jobFullName"),
+                p(body, "script"),
+                p(body, "localPath"),
+                p(body, "note"));
         respondJson(rsp, statusCodeFor(result), result);
     }
 
@@ -188,7 +190,6 @@ public class ScriptSyncApi implements UnprotectedRootAction {
      */
     @POST
     public void doEnroll(StaplerRequest req, StaplerResponse rsp) throws IOException {
-        rsp.setHeader("Cache-Control", "no-store");
         JSONObject body;
         try {
             body = readJson(req);
@@ -240,32 +241,34 @@ public class ScriptSyncApi implements UnprotectedRootAction {
     }
 
     /**
-     * Device actors are authorized for permitted endpoints by their token, not by
-     * Jenkins item permissions. Internal item lookups therefore run as SYSTEM for
-     * devices only; the anonymous caller's ACL is unchanged afterwards and admin
-     * endpoints never use this context.
+     * Returns a SYSTEM read context for device actors only, so internal job
+     * lookup/list calls are not filtered by the anonymous caller's ACL; device
+     * actors are authorized for these endpoints by their token. Wrap only job
+     * lookup/read calls in this context: it must never surround admin permission
+     * checks or admin-only operations. Admin actors get null (no context change).
      */
     private static ACLContext itemReadContext(SyncActor actor) {
         return actor.isDevice() ? ACL.as2(ACL.SYSTEM2) : null;
     }
 
     /**
-     * Resolves an admin (session or Basic API token) or a device token. Writes a
-     * 401 JSON response for an invalid device token; with no usable credentials
-     * it calls {@code checkPermission} so Jenkins produces its own 403 response.
+     * Resolves an admin (session or Basic API token) first, then a device token.
+     * Writes a 401 JSON response for an invalid device token. With no usable
+     * credentials (including a blank token header) it lets Jenkins deny the
+     * request with its own access-denied response.
      */
     private static SyncActor resolveActor(StaplerRequest req, StaplerResponse rsp) throws IOException {
         try {
             SyncActor actor = SyncAuthService.resolve(req);
-            if (actor == null) {
-                Jenkins.get().checkPermission(Jenkins.ADMINISTER);
-                return SyncActor.admin(SyncService.currentUserId());
+            if (actor != null) {
+                return actor;
             }
-            return actor;
         } catch (SyncAuthService.InvalidTokenException e) {
             respondError(rsp, 401, "UNAUTHORIZED", "invalid or revoked device token");
             return null;
         }
+        Jenkins.get().checkPermission(Jenkins.ADMINISTER);
+        return null;
     }
 
     private static int statusCodeFor(JSONObject result) {
@@ -319,7 +322,7 @@ public class ScriptSyncApi implements UnprotectedRootAction {
 
     private static JSONObject readJson(StaplerRequest req) throws IOException, ApiException {
         String contentType = req.getContentType();
-        if (contentType != null && !contentType.trim().isEmpty() && !isJsonContentType(contentType)) {
+        if (contentType == null || !isJsonContentType(contentType)) {
             throw new ApiException(415, "UNSUPPORTED_MEDIA_TYPE", "Content-Type must be application/json");
         }
         long contentLength = req.getContentLengthLong();
@@ -378,6 +381,8 @@ public class ScriptSyncApi implements UnprotectedRootAction {
     private static void respondJson(StaplerResponse rsp, int status, JSONObject body) throws IOException {
         rsp.setStatus(status);
         rsp.setContentType("application/json;charset=UTF-8");
+        rsp.setHeader("Cache-Control", "no-store");
+        rsp.setHeader("X-Content-Type-Options", "nosniff");
         rsp.getWriter().print(body.toString());
         rsp.getWriter().flush();
     }

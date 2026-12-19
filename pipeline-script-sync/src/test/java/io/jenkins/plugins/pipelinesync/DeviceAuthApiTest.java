@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
+import hudson.scm.NullSCM;
 import hudson.security.FullControlOnceLoggedInAuthorizationStrategy;
 import hudson.security.csrf.DefaultCrumbIssuer;
 import java.net.URL;
@@ -13,6 +14,7 @@ import org.htmlunit.HttpMethod;
 import org.htmlunit.WebRequest;
 import org.htmlunit.WebResponse;
 import org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition;
+import org.jenkinsci.plugins.workflow.cps.CpsScmFlowDefinition;
 import org.jenkinsci.plugins.workflow.job.WorkflowJob;
 import org.junit.Before;
 import org.junit.Rule;
@@ -111,6 +113,8 @@ public class DeviceAuthApiTest {
         WebResponse jobs = get(wc, r, "script-sync-api/jobs", token);
         assertEquals(200, jobs.getStatusCode());
         assertEquals("demo", json(jobs).getJSONArray("jobs").getJSONObject(0).getString("name"));
+        assertEquals("nosniff", jobs.getResponseHeaderValue("X-Content-Type-Options"));
+        assertTrue(jobs.getResponseHeaderValue("Cache-Control").contains("no-store"));
 
         WebResponse status = get(wc, r, "script-sync-api/status?job=demo", token);
         assertEquals(200, status.getStatusCode());
@@ -144,6 +148,12 @@ public class DeviceAuthApiTest {
         assertFalse(response.getContentAsString().contains("\"jobs\""));
         assertTrue("expected Jenkins denial, status=" + response.getStatusCode(),
                 response.getStatusCode() == 403 || response.getContentAsString().contains("Sign in"));
+
+        WebResponse post = postJson(anonymousClient(), r, "script-sync-api/report",
+                new JSONObject().element("jobFullName", "demo").element("script", UPDATED).toString(), null);
+        assertTrue("expected Jenkins denial, status=" + post.getStatusCode(),
+                post.getStatusCode() == 403 || post.getContentAsString().contains("Sign in"));
+        assertEquals(0, PluginImpl.get().pendingCount());
     }
 
     @Test
@@ -182,6 +192,63 @@ public class DeviceAuthApiTest {
         assertEquals(ChangeStatus.PENDING, PluginImpl.get().get(changeId).getStatus());
         assertFalse(PluginImpl.get().findDevice(deviceId).isRevoked());
         assertEquals(INITIAL, SyncService.currentScript(job));
+    }
+
+    @Test
+    public void deviceReportOfSameScriptDoesNotOverwriteAdminAttribution() throws Exception {
+        createJob("demo");
+        String token = enrollDevice("WORKSTATION-01");
+        JSONObject adminReport = SyncService.report("demo", UPDATED, "C:/admin/demo.groovy", "admin note", "admin");
+        String changeId = adminReport.getString("id");
+        PendingChange original = PluginImpl.get().get(changeId);
+        long reportedAt = original.getReportedAt();
+        long updatedAt = original.getUpdatedAt();
+
+        WebResponse deviceReport = postJson(anonymousClient(), r, "script-sync-api/report",
+                new JSONObject().element("jobFullName", "demo").element("script", UPDATED)
+                        .element("localPath", "C:/device/demo.groovy").element("note", "device note").toString(),
+                token);
+        assertEquals(200, deviceReport.getStatusCode());
+        JSONObject body = json(deviceReport);
+        assertEquals("REPORTED", body.getString("status"));
+        assertEquals(changeId, body.getString("id"));
+        assertFalse(body.getBoolean("created"));
+
+        PendingChange after = PluginImpl.get().get(changeId);
+        assertEquals("admin", after.getReportedBy());
+        assertEquals("C:/admin/demo.groovy", after.getLocalPath());
+        assertEquals("admin note", after.getNote());
+        assertEquals(reportedAt, after.getReportedAt());
+        assertEquals(updatedAt, after.getUpdatedAt());
+        assertEquals(ChangeStatus.PENDING, after.getStatus());
+        assertEquals(1, PluginImpl.get().listActionableForJob("demo").size());
+        assertEquals(1, PluginImpl.get().pendingCount());
+    }
+
+    @Test
+    public void deviceGets404ForMissingJobAnd409ForNonInlineJob() throws Exception {
+        String token = enrollDevice("WORKSTATION-01");
+        JenkinsRule.WebClient wc = anonymousClient();
+
+        WebResponse missingStatus = get(wc, r, "script-sync-api/status?job=missing", token);
+        assertEquals(404, missingStatus.getStatusCode());
+        assertEquals("JOB_NOT_FOUND", json(missingStatus).getString("status"));
+
+        WebResponse missingPull = get(wc, r, "script-sync-api/pull?job=missing", token);
+        assertEquals(404, missingPull.getStatusCode());
+        assertEquals("JOB_NOT_FOUND", json(missingPull).getString("status"));
+
+        WorkflowJob job = r.createProject(WorkflowJob.class, "scm-job");
+        job.setDefinition(new CpsScmFlowDefinition(new NullSCM(), "Jenkinsfile"));
+        job.save();
+
+        WebResponse pull = get(wc, r, "script-sync-api/pull?job=scm-job", token);
+        assertEquals(409, pull.getStatusCode());
+        assertEquals("UNSUPPORTED", json(pull).getString("status"));
+
+        WebResponse status = get(wc, r, "script-sync-api/status?job=scm-job", token);
+        assertEquals(200, status.getStatusCode());
+        assertEquals("scm", json(status).getString("definitionType"));
     }
 
     @Test
@@ -237,6 +304,7 @@ public class DeviceAuthApiTest {
         String cacheControl = enrolled.getResponseHeaderValue("Cache-Control");
         assertNotNull(cacheControl);
         assertTrue(cacheControl.contains("no-store"));
+        assertEquals("nosniff", enrolled.getResponseHeaderValue("X-Content-Type-Options"));
 
         // The token returned here immediately authorizes a device request.
         assertEquals(200, get(wc, r, "script-sync-api/jobs", token).getStatusCode());
@@ -366,6 +434,13 @@ public class DeviceAuthApiTest {
         WebResponse formResponse = wc.getPage(formPost).getWebResponse();
         assertEquals(415, formResponse.getStatusCode());
         assertEquals("UNSUPPORTED_MEDIA_TYPE", json(formResponse).getString("status"));
+        assertTrue(formResponse.getResponseHeaderValue("Cache-Control").contains("no-store"));
+
+        WebRequest missingType = request(r, "script-sync-api/enroll", HttpMethod.POST);
+        missingType.setRequestBody("{\"code\":\"x\",\"deviceName\":\"y\"}");
+        WebResponse missingTypeResponse = wc.getPage(missingType).getWebResponse();
+        assertEquals(415, missingTypeResponse.getStatusCode());
+        assertEquals("UNSUPPORTED_MEDIA_TYPE", json(missingTypeResponse).getString("status"));
 
         StringBuilder huge = new StringBuilder();
         huge.append("{\"code\":\"");
