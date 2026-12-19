@@ -261,4 +261,24 @@ public class DeviceAuthApiTest {
         assertEquals(400, missing.getStatusCode());
         assertEquals("BAD_REQUEST", json(missing).getString("status"));
     }
+
+    @Test
+    public void enrollThrottleReturns429WithRetryAfter() throws Exception {
+        JenkinsRule.WebClient wc = anonymousClient();
+        String wrong = "AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH";
+        for (int i = 0; i < SyncAuthService.MAX_ENROLLMENT_FAILURES; i++) {
+            WebResponse attempt = postJson(wc, r, "script-sync-api/enroll",
+                    new JSONObject().element("code", wrong).element("deviceName", "DEV").toString(), null);
+            assertEquals(401, attempt.getStatusCode());
+        }
+        String code = SyncAuthService.createEnrollmentCode("admin").getString("code");
+        WebResponse throttled = postJson(wc, r, "script-sync-api/enroll",
+                new JSONObject().element("code", code).element("deviceName", "DEV").toString(), null);
+        assertEquals(429, throttled.getStatusCode());
+        assertEquals("TOO_MANY_ATTEMPTS", json(throttled).getString("status"));
+        String retryAfter = throttled.getResponseHeaderValue("Retry-After");
+        assertNotNull(retryAfter);
+        long seconds = Long.parseLong(retryAfter);
+        assertTrue(seconds >= 1L && seconds <= 60L);
+    }
 }

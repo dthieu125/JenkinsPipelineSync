@@ -72,10 +72,18 @@ public final class SyncAuthService {
     private SyncAuthService() {
     }
 
-    /** Resets in-memory static state; package-private for tests. */
+    /** Resets in-memory static state (failure window and lastUsed cache); package-private for tests. */
     static void resetForTests() {
         synchronized (DEVICE_LOCK) {
             LAST_USED_PERSISTED.clear();
+            FAILURES.clear();
+        }
+    }
+
+    /** Drops failure timestamps older than the throttle window; caller holds DEVICE_LOCK. */
+    private static void pruneFailures(long now) {
+        while (!FAILURES.isEmpty() && now - FAILURES.peekFirst() >= FAILED_ENROLLMENT_WINDOW_MS) {
+            FAILURES.removeFirst();
         }
     }
 
@@ -279,6 +287,15 @@ public final class SyncAuthService {
             return error("plugin not ready");
         }
         synchronized (DEVICE_LOCK) {
+            long now = System.currentTimeMillis();
+            pruneFailures(now);
+            if (FAILURES.size() >= MAX_ENROLLMENT_FAILURES) {
+                long remainingMs = FAILURES.peekFirst() + FAILED_ENROLLMENT_WINDOW_MS - now;
+                long retryAfterSeconds = Math.max(1L, Math.min(60L, (remainingMs + 999L) / 1000L));
+                return new JSONObject().element("status", "TOO_MANY_ATTEMPTS")
+                        .element("message", "too many failed enrollment attempts; try again later")
+                        .element("retryAfterSeconds", retryAfterSeconds);
+            }
             SyncDevice device;
             String token;
             // Hold the store monitor across the whole read-modify-save-rollback
@@ -286,12 +303,13 @@ public final class SyncAuthService {
             // persisted atomically with respect to other saves and readers.
             synchronized (store) {
                 EnrollmentCode stored = store.getEnrollmentCode();
-                long now = System.currentTimeMillis();
                 boolean matches = stored != null
                         && stored.getConsumedAt() == 0
                         && stored.getExpiresAt() > now
                         && constantTimeEqualsHex(codeHash, stored.getCodeHash());
                 if (!matches) {
+                    FAILURES.addLast(now);
+                    pruneFailures(now);
                     return new JSONObject().element("status", "INVALID_CODE")
                             .element("message", "enrollment code is invalid, expired, or already used");
                 }

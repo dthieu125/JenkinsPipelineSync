@@ -420,6 +420,29 @@ public class DeviceEnrollmentTest {
         assertEquals("tester", PluginImpl.get().get(adminReported.getString("id")).getReportedBy());
     }
 
+    @Test
+    public void enrollmentThrottleBlocksAfterTenFailures() {
+        String code = SyncAuthService.createEnrollmentCode("admin").getString("code");
+        String wrong = "AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH";
+        for (int i = 0; i < SyncAuthService.MAX_ENROLLMENT_FAILURES; i++) {
+            assertEquals("INVALID_CODE", SyncAuthService.enroll(wrong, "DEV", "127.0.0.1").getString("status"));
+        }
+        JSONObject throttled = SyncAuthService.enroll(code, "DEV", "127.0.0.1");
+        assertEquals("TOO_MANY_ATTEMPTS", throttled.getString("status"));
+        long retryAfter = throttled.getLong("retryAfterSeconds");
+        assertTrue(retryAfter >= 1L);
+        assertTrue(retryAfter <= 60L);
+        assertEquals(0, PluginImpl.get().deviceCount());
+        assertEquals(0L, PluginImpl.get().getEnrollmentCode().getConsumedAt());
+
+        // Malformed values are rejected before throttling and never consume the code.
+        assertEquals("BAD_REQUEST", SyncAuthService.enroll("short", "DEV", "127.0.0.1").getString("status"));
+
+        // Clearing the in-memory failure window restores enrollment.
+        SyncAuthService.resetForTests();
+        assertEquals("ENROLLED", SyncAuthService.enroll(code, "DEV", "127.0.0.1").getString("status"));
+    }
+
     private static String repeat(char c, int count) {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < count; i++) {
