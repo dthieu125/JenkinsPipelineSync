@@ -181,6 +181,30 @@ public class ScriptSyncApi implements UnprotectedRootAction {
         respondJson(rsp, statusCodeFor(result), result);
     }
 
+    /**
+     * POST /script-sync-api/enroll — exchanges a one-time enrollment code for
+     * a per-device token. Unauthenticated by design (the code is the
+     * credential) and crumb-exempt via {@link ScriptSyncCrumbExclusion}.
+     */
+    @POST
+    public void doEnroll(StaplerRequest req, StaplerResponse rsp) throws IOException {
+        rsp.setHeader("Cache-Control", "no-store");
+        JSONObject body;
+        try {
+            body = readJson(req);
+        } catch (ApiException e) {
+            respondError(rsp, e.status, e.code, e.getMessage());
+            return;
+        }
+        JSONObject result = SyncAuthService.enroll(
+                stringField(body, "code"), stringField(body, "deviceName"), req.getRemoteAddr());
+        if ("TOO_MANY_ATTEMPTS".equals(result.optString("status"))) {
+            rsp.setHeader("Retry-After", String.valueOf(result.optLong("retryAfterSeconds", 60L)));
+        }
+        int status = "ERROR".equals(result.optString("status")) ? 500 : statusCodeFor(result);
+        respondJson(rsp, status, result);
+    }
+
     /** POST /script-sync-api/revoke — admin-only device revocation. */
     @POST
     public void doRevoke(StaplerRequest req, StaplerResponse rsp) throws IOException {

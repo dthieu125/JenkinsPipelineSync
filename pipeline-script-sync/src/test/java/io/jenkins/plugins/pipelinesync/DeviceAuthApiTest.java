@@ -214,4 +214,51 @@ public class DeviceAuthApiTest {
         assertEquals(400, blank.getStatusCode());
         assertEquals("BAD_REQUEST", json(blank).getString("status"));
     }
+
+    @Test
+    public void enrollEndpointIsUnauthenticatedOneTimeAndNoStore() throws Exception {
+        createJob("demo");
+        String code = SyncAuthService.createEnrollmentCode("admin").getString("code");
+        JenkinsRule.WebClient wc = anonymousClient();
+
+        WebResponse enrolled = postJson(wc, r, "script-sync-api/enroll",
+                new JSONObject().element("code", code).element("deviceName", "WORKSTATION-01").toString(),
+                null);
+        assertEquals(200, enrolled.getStatusCode());
+        JSONObject body = json(enrolled);
+        assertEquals("ENROLLED", body.getString("status"));
+        String token = body.getString("token");
+        assertTrue(token.startsWith("pss_"));
+        assertEquals(47, token.length());
+        assertNotNull(body.getString("deviceId"));
+        assertEquals("WORKSTATION-01", body.getString("deviceName"));
+        assertTrue(body.getLong("createdAt") > 0);
+        String cacheControl = enrolled.getResponseHeaderValue("Cache-Control");
+        assertNotNull(cacheControl);
+        assertTrue(cacheControl.contains("no-store"));
+
+        // The token returned here immediately authorizes a device request.
+        assertEquals(200, get(wc, r, "script-sync-api/jobs", token).getStatusCode());
+
+        WebResponse reused = postJson(wc, r, "script-sync-api/enroll",
+                new JSONObject().element("code", code).element("deviceName", "WORKSTATION-02").toString(),
+                null);
+        assertEquals(401, reused.getStatusCode());
+        assertEquals("INVALID_CODE", json(reused).getString("status"));
+        assertTrue(reused.getResponseHeaderValue("Cache-Control").contains("no-store"));
+
+        WebResponse badName = postJson(wc, r, "script-sync-api/enroll",
+                new JSONObject().element("code", code).element("deviceName", "   ").toString(), null);
+        assertEquals(400, badName.getStatusCode());
+        assertEquals("BAD_REQUEST", json(badName).getString("status"));
+
+        WebResponse shortCode = postJson(wc, r, "script-sync-api/enroll",
+                new JSONObject().element("code", "short").element("deviceName", "DEV").toString(), null);
+        assertEquals(400, shortCode.getStatusCode());
+        assertEquals("BAD_REQUEST", json(shortCode).getString("status"));
+
+        WebResponse missing = postJson(wc, r, "script-sync-api/enroll", "{}", null);
+        assertEquals(400, missing.getStatusCode());
+        assertEquals("BAD_REQUEST", json(missing).getString("status"));
+    }
 }
