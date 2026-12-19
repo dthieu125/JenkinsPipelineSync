@@ -322,7 +322,9 @@ public class ScriptSyncApi implements UnprotectedRootAction {
         if (contentType != null && !contentType.trim().isEmpty() && !isJsonContentType(contentType)) {
             throw new ApiException(415, "UNSUPPORTED_MEDIA_TYPE", "Content-Type must be application/json");
         }
-        if (req.getContentLengthLong() > SyncService.MAX_REQUEST_BODY_BYTES) {
+        long contentLength = req.getContentLengthLong();
+        if (contentLength > SyncService.MAX_REQUEST_BODY_BYTES) {
+            drainSlightlyOversizedBody(req, contentLength);
             throw new ApiException(413, "TOO_LARGE",
                     "request body exceeds " + SyncService.MAX_REQUEST_BODY_BYTES + " bytes");
         }
@@ -346,6 +348,30 @@ public class ScriptSyncApi implements UnprotectedRootAction {
             return JSONObject.fromObject(text);
         } catch (RuntimeException e) {
             throw new ApiException(400, "BAD_REQUEST", "invalid JSON body: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Drains bodies only slightly over the limit before replying 413 so the
+     * client can read the response instead of hitting a connection reset while
+     * still writing. Huge declared bodies are not drained.
+     */
+    private static void drainSlightlyOversizedBody(StaplerRequest req, long contentLength) {
+        if (contentLength > SyncService.MAX_REQUEST_BODY_BYTES + 64 * 1024) {
+            return;
+        }
+        byte[] buffer = new byte[4096];
+        long remaining = contentLength;
+        try (java.io.InputStream in = req.getInputStream()) {
+            while (remaining > 0) {
+                int read = in.read(buffer, 0, (int) Math.min(buffer.length, remaining));
+                if (read < 0) {
+                    break;
+                }
+                remaining -= read;
+            }
+        } catch (IOException ignored) {
+            // Best effort; the 413 response is still returned.
         }
     }
 

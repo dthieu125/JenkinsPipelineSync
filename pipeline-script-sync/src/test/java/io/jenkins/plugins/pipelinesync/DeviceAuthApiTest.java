@@ -6,6 +6,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import hudson.security.FullControlOnceLoggedInAuthorizationStrategy;
+import hudson.security.csrf.DefaultCrumbIssuer;
 import java.net.URL;
 import net.sf.json.JSONObject;
 import org.htmlunit.HttpMethod;
@@ -280,5 +281,103 @@ public class DeviceAuthApiTest {
         assertNotNull(retryAfter);
         long seconds = Long.parseLong(retryAfter);
         assertTrue(seconds >= 1L && seconds <= 60L);
+    }
+
+    @Test
+    public void legacyAdminBasicPasswordAndApiTokenStillWork() throws Exception {
+        WorkflowJob job = createJob("demo");
+        String code = SyncAuthService.createEnrollmentCode("admin").getString("code");
+        String deviceToken = SyncAuthService.enroll(code, "WORKSTATION-01", "127.0.0.1").getString("token");
+
+        JenkinsRule.WebClient basic = r.createWebClient();
+        basic.setThrowExceptionOnFailingStatusCode(false);
+        basic.withBasicCredentials("admin", "admin");
+        assertEquals(200, get(basic, r, "script-sync-api/jobs", null).getStatusCode());
+        WebResponse reported = postJson(basic, r, "script-sync-api/report",
+                new JSONObject().element("jobFullName", "demo").element("script", UPDATED)
+                        .element("localPath", "demo.groovy").element("note", "legacy")
+                        .element("reportedBy", "spoofed").toString(), null);
+        assertEquals(200, reported.getStatusCode());
+        String changeId = json(reported).getString("id");
+        // reportedBy comes from the authenticated admin, never the request body.
+        assertEquals("admin", PluginImpl.get().get(changeId).getReportedBy());
+
+        JenkinsRule.WebClient apiToken = r.createWebClient();
+        apiToken.setThrowExceptionOnFailingStatusCode(false);
+        apiToken.withBasicApiToken("admin");
+        WebResponse pushed = postJson(apiToken, r, "script-sync-api/push",
+                new JSONObject().element("id", changeId).toString(), null);
+        assertEquals(200, pushed.getStatusCode());
+        assertEquals("APPLIED", json(pushed).getString("status"));
+        assertEquals(UPDATED, SyncService.currentScript(job));
+
+        WebResponse secondReport = postJson(apiToken, r, "script-sync-api/report",
+                new JSONObject().element("jobFullName", "demo").element("script", INITIAL).toString(), null);
+        assertEquals(200, secondReport.getStatusCode());
+        WebResponse dismissed = postJson(apiToken, r, "script-sync-api/dismiss",
+                new JSONObject().element("id", json(secondReport).getString("id")).toString(), null);
+        assertEquals(200, dismissed.getStatusCode());
+        assertEquals("DISMISSED", json(dismissed).getString("status"));
+
+        // Device token path is still valid and distinct.
+        assertEquals(200, get(anonymousClient(), r, "script-sync-api/jobs", deviceToken).getStatusCode());
+    }
+
+    @Test
+    public void adminWinsWhenBothAdminAndDeviceHeadersPresent() throws Exception {
+        createJob("demo");
+        String code = SyncAuthService.createEnrollmentCode("admin").getString("code");
+        String deviceToken = SyncAuthService.enroll(code, "WORKSTATION-01", "127.0.0.1").getString("token");
+        SyncAuthService.revoke(PluginImpl.get().listDevices().get(0).getId(), "admin");
+
+        JenkinsRule.WebClient admin = r.createWebClient();
+        admin.setThrowExceptionOnFailingStatusCode(false);
+        admin.withBasicApiToken("admin");
+        WebRequest req = request(r, "script-sync-api/jobs", HttpMethod.GET);
+        req.setAdditionalHeader("X-Script-Sync-Token", deviceToken);
+        WebResponse response = admin.getPage(req).getWebResponse();
+        assertEquals(200, response.getStatusCode());
+        assertEquals("demo", json(response).getJSONArray("jobs").getJSONObject(0).getString("name"));
+    }
+
+    @Test
+    public void enrollWorksWithoutLoginWhenCsrfIsEnabled() throws Exception {
+        r.jenkins.setCrumbIssuer(new DefaultCrumbIssuer(false));
+        String code = SyncAuthService.createEnrollmentCode("admin").getString("code");
+        WebResponse response = postJson(anonymousClient(), r, "script-sync-api/enroll",
+                new JSONObject().element("code", code).element("deviceName", "CSRF-DEVICE").toString(), null);
+        assertEquals(200, response.getStatusCode());
+        assertEquals("ENROLLED", json(response).getString("status"));
+    }
+
+    @Test
+    public void enrollRejectsMalformedJsonWrongContentTypeAndOversizedBody() throws Exception {
+        JenkinsRule.WebClient wc = anonymousClient();
+        WebRequest malformed = request(r, "script-sync-api/enroll", HttpMethod.POST);
+        malformed.setAdditionalHeader("Content-Type", "application/json");
+        malformed.setRequestBody("{not json");
+        WebResponse malformedResponse = wc.getPage(malformed).getWebResponse();
+        assertEquals(400, malformedResponse.getStatusCode());
+        assertEquals("BAD_REQUEST", json(malformedResponse).getString("status"));
+
+        WebRequest formPost = request(r, "script-sync-api/enroll", HttpMethod.POST);
+        formPost.setAdditionalHeader("Content-Type", "application/x-www-form-urlencoded");
+        formPost.setRequestBody("code=x&deviceName=y");
+        WebResponse formResponse = wc.getPage(formPost).getWebResponse();
+        assertEquals(415, formResponse.getStatusCode());
+        assertEquals("UNSUPPORTED_MEDIA_TYPE", json(formResponse).getString("status"));
+
+        StringBuilder huge = new StringBuilder();
+        huge.append("{\"code\":\"");
+        while (huge.length() < SyncService.MAX_REQUEST_BODY_BYTES + 100) {
+            huge.append("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+        }
+        huge.append("\"}");
+        WebRequest oversized = request(r, "script-sync-api/enroll", HttpMethod.POST);
+        oversized.setAdditionalHeader("Content-Type", "application/json");
+        oversized.setRequestBody(huge.toString());
+        WebResponse oversizedResponse = wc.getPage(oversized).getWebResponse();
+        assertEquals(413, oversizedResponse.getStatusCode());
+        assertEquals("TOO_LARGE", json(oversizedResponse).getString("status"));
     }
 }
