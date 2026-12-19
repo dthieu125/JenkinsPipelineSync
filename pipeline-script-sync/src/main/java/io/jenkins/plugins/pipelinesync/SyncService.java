@@ -167,109 +167,144 @@ public final class SyncService {
     }
 
     /**
-     * Records a local change for review. Idempotent: re-reporting an identical
-     * proposed script refreshes the existing entry instead of duplicating it.
+     * Admin-only wrapper kept for existing callers and tests.
      */
     public static JSONObject report(String jobFullName, String proposedScript, String localPath,
                                     String note, String reporterId) {
         checkAdminPermission();
+        return reportAs(SyncActor.admin(reporterId), jobFullName, proposedScript, localPath, note);
+    }
+
+    /**
+     * Records a local change for review for an already authenticated actor.
+     * Idempotent: re-reporting an identical proposed script refreshes the
+     * existing entry instead of duplicating it. For device actors, revocation
+     * is re-checked under {@link SyncAuthService#DEVICE_LOCK} while
+     * {@link #MUTATION_LOCK} is held, immediately before {@code store.save()}.
+     * Revocation only takes DEVICE_LOCK, so this lock order cannot deadlock.
+     */
+    static JSONObject reportAs(SyncActor actor, String jobFullName, String proposedScript,
+                               String localPath, String note) {
         JSONObject invalid = validateJobAndScript(jobFullName, proposedScript);
         if (invalid != null) {
             return invalid;
         }
         synchronized (MUTATION_LOCK) {
-            JSONObject result = new JSONObject();
-            WorkflowJob job = findJob(jobFullName);
-            if (job == null) {
-                return result.element("status", "JOB_NOT_FOUND")
-                        .element("message", "no pipeline job named " + jobFullName);
-            }
-            String current = currentScript(job);
-            if (current == null) {
-                return result.element("status", "UNSUPPORTED")
-                        .element("message", "job script is not inline (definitionType=" + definitionType(job) + ")");
-            }
-            PluginImpl store = PluginImpl.get();
-            if (store == null) {
-                return result.element("status", "ERROR").element("message", "plugin not ready");
-            }
-            String currentHash = scriptHash(current);
-            String proposedHash = scriptHash(proposedScript);
-            if (currentHash.equals(proposedHash)) {
-                boolean modified = false;
-                for (PendingChange c : store.listForJob(job.getFullName())) {
-                    if (PluginImpl.isActionable(c) && proposedHash.equals(c.getProposedHash())) {
-                        markTerminal(c, ChangeStatus.APPLIED);
-                        store.putNoSave(c);
-                        modified = true;
+            if (actor.isDevice()) {
+                synchronized (SyncAuthService.DEVICE_LOCK) {
+                    if (!SyncAuthService.isDeviceActiveLocked(actor.getDeviceId())) {
+                        return new JSONObject().element("status", "UNAUTHORIZED")
+                                .element("message", "device is no longer active");
                     }
+                    return reportLocked(actor, jobFullName, proposedScript, localPath, note);
                 }
-                if (modified) {
-                    try {
-                        store.save();
-                    } catch (IOException e) {
-                        return result.element("status", "ERROR")
-                                .element("message", "failed to persist state: " + e.getMessage());
-                    }
-                }
-                return result.element("status", "UNCHANGED").element("jobFullName", job.getFullName());
             }
-            PendingChange change = null;
+            return reportLocked(actor, jobFullName, proposedScript, localPath, note);
+        }
+    }
+
+    /** Report body. Caller holds MUTATION_LOCK (and DEVICE_LOCK for devices). */
+    private static JSONObject reportLocked(SyncActor actor, String jobFullName, String proposedScript,
+                                           String localPath, String note) {
+        String reporterId = actor.getReportedBy();
+        JSONObject result = new JSONObject();
+        WorkflowJob job = findJob(jobFullName);
+        if (job == null) {
+            return result.element("status", "JOB_NOT_FOUND")
+                    .element("message", "no pipeline job named " + jobFullName);
+        }
+        String current = currentScript(job);
+        if (current == null) {
+            return result.element("status", "UNSUPPORTED")
+                    .element("message", "job script is not inline (definitionType=" + definitionType(job) + ")");
+        }
+        PluginImpl store = PluginImpl.get();
+        if (store == null) {
+            return result.element("status", "ERROR").element("message", "plugin not ready");
+        }
+        String currentHash = scriptHash(current);
+        String proposedHash = scriptHash(proposedScript);
+        if (currentHash.equals(proposedHash)) {
+            boolean modified = false;
             for (PendingChange c : store.listForJob(job.getFullName())) {
                 if (PluginImpl.isActionable(c) && proposedHash.equals(c.getProposedHash())) {
-                    change = c;
-                    break;
+                    markTerminal(c, ChangeStatus.APPLIED);
+                    store.putNoSave(c);
+                    modified = true;
                 }
             }
-            boolean created = change == null;
-            boolean rebased = false;
-            store.pruneOldEntries(TERMINAL_RETENTION_MS);
-            store.trimTerminalToSize(MAX_TRACKED_CHANGES - (created ? 1 : 0));
-            if (created) {
-                if (store.size() >= MAX_TRACKED_CHANGES) {
-                    return result.element("status", "LIMIT_REACHED")
-                            .element("message", "too many tracked changes (limit " + MAX_TRACKED_CHANGES
-                                    + "); resolve or dismiss pending changes first");
+            if (modified) {
+                try {
+                    store.save();
+                } catch (IOException e) {
+                    return result.element("status", "ERROR")
+                            .element("message", "failed to persist state: " + e.getMessage());
                 }
-                long addedChars = (long) current.length() + (long) proposedScript.length();
-                if (store.totalScriptChars() + addedChars > MAX_TOTAL_SCRIPT_CHARS) {
-                    return result.element("status", "TOO_LARGE")
-                            .element("message", "stored script snapshots exceed the plugin storage limit");
-                }
-                change = new PendingChange(job.getFullName(), truncate(localPath, MAX_LOCAL_PATH_LENGTH),
-                        currentHash, proposedHash, current, proposedScript, reporterId,
-                        truncate(note, MAX_NOTE_LENGTH));
-            } else {
-                rebased = change.getStatus() == ChangeStatus.STALE;
-                change.setLocalPath(truncate(localPath, MAX_LOCAL_PATH_LENGTH));
-                change.setNote(truncate(note, MAX_NOTE_LENGTH));
-                change.setReportedBy(reporterId);
-                change.setOldScript(current);
-                change.setBaseHash(currentHash);
-                change.setProposedScript(proposedScript);
-                change.setReportedAt(System.currentTimeMillis());
-                change.setStatus(ChangeStatus.PENDING);
             }
-            store.putNoSave(change);
-            try {
-                store.save();
-            } catch (IOException e) {
-                if (created) {
-                    store.removeNoSave(change.getId());
-                }
-                return result.element("status", "ERROR")
-                        .element("message", "failed to persist state: " + e.getMessage());
-            }
-            JSONArray diff = toJsonLines(DiffService.unifiedDiff(current, proposedScript, 3));
-            String changeId = change.getId();
-            LOGGER.info(() -> "Script Sync: user=" + reporterId + " reported change " + changeId
-                    + " for job " + job.getFullName() + " base=" + currentHash + " proposed=" + proposedHash);
-            return result.element("status", "REPORTED").element("id", changeId)
-                    .element("jobFullName", job.getFullName()).element("created", created)
-                    .element("rebased", rebased)
-                    .element("baseHash", currentHash).element("proposedHash", proposedHash)
-                    .element("unifiedDiff", diff);
+            return result.element("status", "UNCHANGED").element("jobFullName", job.getFullName());
         }
+        PendingChange change = null;
+        for (PendingChange c : store.listForJob(job.getFullName())) {
+            if (PluginImpl.isActionable(c) && proposedHash.equals(c.getProposedHash())) {
+                change = c;
+                break;
+            }
+        }
+        boolean created = change == null;
+        boolean rebased = false;
+        store.pruneOldEntries(TERMINAL_RETENTION_MS);
+        store.trimTerminalToSize(MAX_TRACKED_CHANGES - (created ? 1 : 0));
+        if (created) {
+            if (store.size() >= MAX_TRACKED_CHANGES) {
+                return result.element("status", "LIMIT_REACHED")
+                        .element("message", "too many tracked changes (limit " + MAX_TRACKED_CHANGES
+                                + "); resolve or dismiss pending changes first");
+            }
+            long addedChars = (long) current.length() + (long) proposedScript.length();
+            if (store.totalScriptChars() + addedChars > MAX_TOTAL_SCRIPT_CHARS) {
+                return result.element("status", "TOO_LARGE")
+                        .element("message", "stored script snapshots exceed the plugin storage limit");
+            }
+            change = new PendingChange(job.getFullName(), truncate(localPath, MAX_LOCAL_PATH_LENGTH),
+                    currentHash, proposedHash, current, proposedScript, reporterId,
+                    truncate(note, MAX_NOTE_LENGTH));
+        } else {
+            rebased = change.getStatus() == ChangeStatus.STALE;
+            change.setLocalPath(truncate(localPath, MAX_LOCAL_PATH_LENGTH));
+            change.setNote(truncate(note, MAX_NOTE_LENGTH));
+            change.setReportedBy(reporterId);
+            change.setOldScript(current);
+            change.setBaseHash(currentHash);
+            change.setProposedScript(proposedScript);
+            change.setReportedAt(System.currentTimeMillis());
+            change.setStatus(ChangeStatus.PENDING);
+        }
+        store.putNoSave(change);
+        if (actor.isDevice() && !SyncAuthService.isDeviceActiveLocked(actor.getDeviceId())) {
+            if (created) {
+                store.removeNoSave(change.getId());
+            }
+            return result.element("status", "UNAUTHORIZED")
+                    .element("message", "device is no longer active");
+        }
+        try {
+            store.save();
+        } catch (IOException e) {
+            if (created) {
+                store.removeNoSave(change.getId());
+            }
+            return result.element("status", "ERROR")
+                    .element("message", "failed to persist state: " + e.getMessage());
+        }
+        JSONArray diff = toJsonLines(DiffService.unifiedDiff(current, proposedScript, 3));
+        String changeId = change.getId();
+        LOGGER.info(() -> "Script Sync: " + actor.getAuditLabel() + " reported change " + changeId
+                + " for job " + job.getFullName() + " base=" + currentHash + " proposed=" + proposedHash);
+        return result.element("status", "REPORTED").element("id", changeId)
+                .element("jobFullName", job.getFullName()).element("created", created)
+                .element("rebased", rebased)
+                .element("baseHash", currentHash).element("proposedHash", proposedHash)
+                .element("unifiedDiff", diff);
     }
 
     /** Applies a pending change after verifying the Jenkins script is still at the reported base revision. */

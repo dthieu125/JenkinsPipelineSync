@@ -18,6 +18,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import net.sf.json.JSONObject;
+import org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition;
+import org.jenkinsci.plugins.workflow.job.WorkflowJob;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -389,6 +391,33 @@ public class DeviceEnrollmentTest {
         assertNull(SyncAuthService.authenticate("pss_does-not-exist"));
         assertNull(SyncAuthService.authenticate("pss_" + repeat('A', 200)));
         assertNull(SyncAuthService.authenticate("not-a-device-token"));
+    }
+
+    @Test
+    public void deviceReportUsesDevicePrefixAndKeepsAdminWrapper() throws Exception {
+        String initial = "pipeline {\n  agent any\n  stages {\n    stage('a') {\n      steps {\n"
+                + "        echo 'v1'\n      }\n    }\n  }\n}\n";
+        String updated = initial.replace("v1", "v2");
+        WorkflowJob job = r.createProject(WorkflowJob.class, "demo-device");
+        job.setDefinition(new CpsFlowDefinition(initial, true));
+        job.save();
+
+        String code = SyncAuthService.createEnrollmentCode("admin").getString("code");
+        JSONObject enrolled = SyncAuthService.enroll(code, "WORKSTATION-01", "127.0.0.1");
+        SyncActor device = SyncAuthService.authenticate(enrolled.getString("token"));
+        assertNotNull(device);
+
+        JSONObject reported = SyncService.reportAs(device, "demo-device", updated,
+                "C:/local/demo-device.groovy", "note");
+        assertEquals("REPORTED", reported.getString("status"));
+        PendingChange change = PluginImpl.get().get(reported.getString("id"));
+        assertEquals("device:WORKSTATION-01", change.getReportedBy());
+
+        // The public five-argument method stays an admin-only wrapper.
+        JSONObject adminReported = SyncService.report("demo-device", updated.replace("v2", "v3"),
+                "C:/local/demo-device.groovy", null, "tester");
+        assertEquals("REPORTED", adminReported.getString("status"));
+        assertEquals("tester", PluginImpl.get().get(adminReported.getString("id")).getReportedBy());
     }
 
     private static String repeat(char c, int count) {
