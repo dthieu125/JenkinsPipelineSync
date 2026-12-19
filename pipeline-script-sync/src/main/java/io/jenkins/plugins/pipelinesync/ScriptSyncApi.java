@@ -1,7 +1,9 @@
 package io.jenkins.plugins.pipelinesync;
 
 import hudson.Extension;
-import hudson.model.RootAction;
+import hudson.model.UnprotectedRootAction;
+import hudson.security.ACL;
+import hudson.security.ACLContext;
 import java.io.IOException;
 import jenkins.model.Jenkins;
 import net.sf.json.JSONArray;
@@ -13,12 +15,22 @@ import org.kohsuke.stapler.verb.POST;
 
 /**
  * REST API for the local watcher, mounted at /script-sync-api.
- * Every endpoint requires Jenkins.ADMINISTER; the watcher authenticates with
- * an API token, which also exempts it from CSRF crumb requirements.
- * Mutating endpoints only accept POST and JSON request bodies.
+ *
+ * <p>Implements {@link UnprotectedRootAction} so Jenkins does not require the
+ * global READ permission before dispatcher entry: device tokens and
+ * unauthenticated enrollment must reach these endpoints even when anonymous
+ * callers have no READ permission. Every endpoint authenticates itself
+ * (admin first, then device via {@code X-Script-Sync-Token}); admin-only
+ * actions still call {@code checkPermission(ADMINISTER)}.</p>
+ *
+ * <p>Authentication is resolved admin first (Jenkins session or Basic user
+ * plus API token with ADMINISTER), then device via the
+ * {@code X-Script-Sync-Token} header. Requests with no usable credentials are
+ * denied by Jenkins with its own 403 response. Device tokens are limited to
+ * {@code jobs}, {@code status}, {@code pull} and {@code report}.</p>
  */
 @Extension
-public class ScriptSyncApi implements RootAction {
+public class ScriptSyncApi implements UnprotectedRootAction {
 
     @Override
     public String getUrlName() {
@@ -36,54 +48,72 @@ public class ScriptSyncApi implements RootAction {
     }
 
     /** GET /script-sync-api/jobs — all pipeline jobs with their script hashes. */
-    public void doJobs(StaplerResponse rsp) throws IOException {
-        Jenkins.get().checkPermission(Jenkins.ADMINISTER);
-        JSONArray arr = new JSONArray();
-        for (WorkflowJob job : Jenkins.get().getAllItems(WorkflowJob.class)) {
-            arr.add(SyncService.describeJob(job));
+    public void doJobs(StaplerRequest req, StaplerResponse rsp) throws IOException {
+        SyncActor actor = resolveActor(req, rsp);
+        if (actor == null) {
+            return;
         }
-        respondJson(rsp, 200, new JSONObject().element("jobs", arr));
+        try (ACLContext ignored = itemReadContext(actor)) {
+            JSONArray arr = new JSONArray();
+            for (WorkflowJob job : Jenkins.get().getAllItems(WorkflowJob.class)) {
+                arr.add(SyncService.describeJob(job));
+            }
+            respondJson(rsp, 200, new JSONObject().element("jobs", arr));
+        }
     }
 
     /** GET /script-sync-api/pull?job=... — the current inline script of one job. */
     public void doPull(StaplerRequest req, StaplerResponse rsp) throws IOException {
-        Jenkins.get().checkPermission(Jenkins.ADMINISTER);
+        SyncActor actor = resolveActor(req, rsp);
+        if (actor == null) {
+            return;
+        }
         String name = req.getParameter("job");
-        WorkflowJob job = SyncService.findJob(name);
-        if (job == null) {
-            respondError(rsp, 404, "JOB_NOT_FOUND", "no pipeline job named " + name);
-            return;
+        try (ACLContext ignored = itemReadContext(actor)) {
+            WorkflowJob job = SyncService.findJob(name);
+            if (job == null) {
+                respondError(rsp, 404, "JOB_NOT_FOUND", "no pipeline job named " + name);
+                return;
+            }
+            String script = SyncService.currentScript(job);
+            if (script == null) {
+                respondError(rsp, 409, "UNSUPPORTED", "definitionType=" + SyncService.definitionType(job));
+                return;
+            }
+            JSONObject body = new JSONObject()
+                    .element("jobFullName", job.getFullName())
+                    .element("definitionType", SyncService.definitionType(job))
+                    .element("sandbox", SyncService.isSandbox(job))
+                    .element("scriptHash", SyncService.scriptHash(script))
+                    .element("script", script);
+            respondJson(rsp, 200, body);
         }
-        String script = SyncService.currentScript(job);
-        if (script == null) {
-            respondError(rsp, 409, "UNSUPPORTED", "definitionType=" + SyncService.definitionType(job));
-            return;
-        }
-        JSONObject body = new JSONObject()
-                .element("jobFullName", job.getFullName())
-                .element("definitionType", SyncService.definitionType(job))
-                .element("sandbox", SyncService.isSandbox(job))
-                .element("scriptHash", SyncService.scriptHash(script))
-                .element("script", script);
-        respondJson(rsp, 200, body);
     }
 
     /** GET /script-sync-api/status?job=... — light-weight state for the watcher. */
     public void doStatus(StaplerRequest req, StaplerResponse rsp) throws IOException {
-        Jenkins.get().checkPermission(Jenkins.ADMINISTER);
-        String name = req.getParameter("job");
-        WorkflowJob job = SyncService.findJob(name);
-        if (job == null) {
-            respondError(rsp, 404, "JOB_NOT_FOUND", "no pipeline job named " + name);
+        SyncActor actor = resolveActor(req, rsp);
+        if (actor == null) {
             return;
         }
-        respondJson(rsp, 200, SyncService.describeJob(job));
+        String name = req.getParameter("job");
+        try (ACLContext ignored = itemReadContext(actor)) {
+            WorkflowJob job = SyncService.findJob(name);
+            if (job == null) {
+                respondError(rsp, 404, "JOB_NOT_FOUND", "no pipeline job named " + name);
+                return;
+            }
+            respondJson(rsp, 200, SyncService.describeJob(job));
+        }
     }
 
     /** POST /script-sync-api/report — record a local change. */
     @POST
     public void doReport(StaplerRequest req, StaplerResponse rsp) throws IOException {
-        Jenkins.get().checkPermission(Jenkins.ADMINISTER);
+        SyncActor actor = resolveActor(req, rsp);
+        if (actor == null) {
+            return;
+        }
         JSONObject body;
         try {
             body = readJson(req);
@@ -91,12 +121,15 @@ public class ScriptSyncApi implements RootAction {
             respondError(rsp, e.status, e.code, e.getMessage());
             return;
         }
-        JSONObject result = SyncService.report(
-                p(body, "jobFullName"),
-                p(body, "script"),
-                p(body, "localPath"),
-                p(body, "note"),
-                SyncService.currentUserId());
+        // reportedBy is derived from the authenticated actor; client fields are ignored.
+        JSONObject result;
+        try (ACLContext ignored = itemReadContext(actor)) {
+            result = SyncService.reportAs(actor,
+                    p(body, "jobFullName"),
+                    p(body, "script"),
+                    p(body, "localPath"),
+                    p(body, "note"));
+        }
         respondJson(rsp, statusCodeFor(result), result);
     }
 
@@ -136,6 +169,35 @@ public class ScriptSyncApi implements RootAction {
         respondJson(rsp, statusCodeFor(result), result);
     }
 
+    /**
+     * Device actors are authorized for permitted endpoints by their token, not by
+     * Jenkins item permissions. Internal item lookups therefore run as SYSTEM for
+     * devices only; the anonymous caller's ACL is unchanged afterwards and admin
+     * endpoints never use this context.
+     */
+    private static ACLContext itemReadContext(SyncActor actor) {
+        return actor.isDevice() ? ACL.as2(ACL.SYSTEM2) : null;
+    }
+
+    /**
+     * Resolves an admin (session or Basic API token) or a device token. Writes a
+     * 401 JSON response for an invalid device token; with no usable credentials
+     * it calls {@code checkPermission} so Jenkins produces its own 403 response.
+     */
+    private static SyncActor resolveActor(StaplerRequest req, StaplerResponse rsp) throws IOException {
+        try {
+            SyncActor actor = SyncAuthService.resolve(req);
+            if (actor == null) {
+                Jenkins.get().checkPermission(Jenkins.ADMINISTER);
+                return SyncActor.admin(SyncService.currentUserId());
+            }
+            return actor;
+        } catch (SyncAuthService.InvalidTokenException e) {
+            respondError(rsp, 401, "UNAUTHORIZED", "invalid or revoked device token");
+            return null;
+        }
+    }
+
     private static int statusCodeFor(JSONObject result) {
         switch (result.optString("status")) {
             case "JOB_NOT_FOUND":
@@ -147,6 +209,8 @@ public class ScriptSyncApi implements RootAction {
                 return 409;
             case "TOO_LARGE":
                 return 413;
+            case "UNAUTHORIZED":
+                return 401;
             case "ERROR":
                 return 400;
             default:
@@ -160,6 +224,14 @@ public class ScriptSyncApi implements RootAction {
             return value == null ? null : String.valueOf(value);
         }
         return null;
+    }
+
+    private static String stringField(JSONObject body, String key) {
+        if (body == null || !body.has(key)) {
+            return null;
+        }
+        Object value = body.get(key);
+        return value instanceof String ? (String) value : null;
     }
 
     private static boolean isJsonContentType(String contentType) {

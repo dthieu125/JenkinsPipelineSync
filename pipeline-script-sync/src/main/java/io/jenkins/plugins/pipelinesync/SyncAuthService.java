@@ -13,7 +13,9 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Logger;
 import java.util.regex.Pattern;
+import jenkins.model.Jenkins;
 import net.sf.json.JSONObject;
+import org.kohsuke.stapler.StaplerRequest;
 
 /**
  * Enrollment code generation, device enrollment, device authentication,
@@ -469,5 +471,39 @@ public final class SyncAuthService {
                         .element("alreadyRevoked", false);
             }
         }
+    }
+
+    /** Thrown when a presented device token is invalid, unknown or revoked. */
+    public static final class InvalidTokenException extends Exception {
+        private static final long serialVersionUID = 1L;
+
+        InvalidTokenException() {
+            super("invalid device token");
+        }
+    }
+
+    /**
+     * Resolves the caller: admin first (session or Basic user plus API token
+     * with ADMINISTER), then device via the {@code X-Script-Sync-Token} header.
+     *
+     * @return the actor, or null when the request carries no usable credentials
+     *         so the API can let Jenkins deny it with its own 403 response
+     * @throws InvalidTokenException when a token header is present but invalid,
+     *         unknown, oversized or revoked
+     */
+    public static SyncActor resolve(StaplerRequest req) throws InvalidTokenException {
+        Jenkins jenkins = Jenkins.get();
+        if (jenkins.hasPermission(Jenkins.ADMINISTER)) {
+            return SyncActor.admin(SyncService.currentUserId());
+        }
+        String header = req == null ? null : req.getHeader(TOKEN_HEADER);
+        if (header == null || header.trim().isEmpty()) {
+            return null;
+        }
+        SyncActor actor = authenticate(header);
+        if (actor == null) {
+            throw new InvalidTokenException();
+        }
+        return actor;
     }
 }
