@@ -1,9 +1,9 @@
 {
   "JenkinsUrl": "http://localhost:8080/jenkins",
-  "UserId": "admin",
-  "ApiTokenEnv": "JENKINS_API_TOKEN",
   "WatchFolder": "C:\\work\\pipeline-scripts",
+  "TokenFile": "config.json.token",
   "JobMap": {
+    "team/app/deploy.groovy": "team/app/deploy",
     "deploy.groovy": "folder/deploy-job"
   },
   "DebounceMs": 2000,
