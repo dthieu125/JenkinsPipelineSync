@@ -145,6 +145,47 @@ public class SyncDashboard extends ManagementLink {
         return store == null ? 0 : store.pendingCount();
     }
 
+    /** Enrolled devices, active first and newest first; empty when the plugin is not ready. */
+    public List<SyncDevice> getDevices() {
+        PluginImpl store = PluginImpl.get();
+        return store == null ? java.util.Collections.<SyncDevice>emptyList() : store.listDevices();
+    }
+
+    public int getDeviceLimit() {
+        return SyncAuthService.MAX_DEVICES;
+    }
+
+    public int getEnrollmentTtlMinutes() {
+        return 15;
+    }
+
+    /** Jenkins root URL for the current request, always ending with a slash. */
+    public String getJenkinsRootUrl() {
+        Jenkins jenkins = Jenkins.get();
+        String root = jenkins.getRootUrlFromRequest();
+        if (root == null || root.isEmpty()) {
+            root = jenkins.getRootUrl();
+        }
+        if (root == null || root.isEmpty()) {
+            root = "";
+        }
+        return root.endsWith("/") ? root : root + "/";
+    }
+
+    /** Copy-ready setup command using the root URL without its trailing slash. */
+    public String getSetupCommand() {
+        String root = getJenkinsRootUrl();
+        if (root.endsWith("/")) {
+            root = root.substring(0, root.length() - 1);
+        }
+        return "powershell -ExecutionPolicy Bypass -File .\\watcher\\setup.ps1 -JenkinsUrl \"" + root + "\"";
+    }
+
+    /** "Never" for an unused device, otherwise the dashboard timestamp format. */
+    public String formatLastUsed(long epochMillis) {
+        return epochMillis <= 0 ? "Never" : formatTimestamp(epochMillis);
+    }
+
     public String getResult() {
         StaplerRequest req = Stapler.getCurrentRequest();
         String result = req == null ? null : req.getParameter("result");

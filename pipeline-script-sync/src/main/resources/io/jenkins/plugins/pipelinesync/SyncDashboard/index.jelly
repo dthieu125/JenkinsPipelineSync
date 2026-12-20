@@ -14,6 +14,77 @@
           <strong>${it.result}</strong> ${it.resultMessage}
         </div>
       </j:if>
+      <section class="script-sync-setup">
+        <h2>Device enrollment</h2>
+        <p>
+          A device token grants read access to pipeline scripts and permission to
+          report pending changes, but not push or dismiss. Generate a one-time
+          code, then run <code>watcher\setup.ps1</code> and type the code when
+          prompted. Codes expire after ${it.enrollmentTtlMinutes} minutes and can
+          be used once. Generating a new code invalidates the previous code.
+        </p>
+        <f:form method="post" action="generateCode" name="generateCode" class="script-sync-inline-form">
+          <input type="hidden" name="${h.getCrumbRequestField()}" value="${h.getCrumb(request)}" />
+          <button type="submit" class="jenkins-button jenkins-button--primary">Generate enrollment code</button>
+        </f:form>
+        <p>Setup command (run in the repository root):</p>
+        <pre class="script-sync-command">${it.setupCommand}</pre>
+        <p class="script-sync-muted">
+          The code is shown once. The setup wizard stores the resulting device token
+          in a DPAPI-protected file readable only by the current Windows user.
+          Up to ${it.deviceLimit} devices are kept; revoking a device takes effect immediately.
+        </p>
+        <j:choose>
+          <j:when test="${empty(it.devices)}">
+            <p><em>No devices enrolled yet.</em></p>
+          </j:when>
+          <j:otherwise>
+            <table class="jenkins-table script-sync-table script-sync-devices" width="100%">
+              <thead>
+                <tr>
+                  <th>Name</th><th>Device ID</th><th>Created</th><th>Created by</th>
+                  <th>Last used</th><th>Status</th><th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                <j:forEach var="d" items="${it.devices}">
+                  <tr>
+                    <td><strong>${d.name}</strong></td>
+                    <td><code title="${d.id}">${d.shortId}</code></td>
+                    <td>${it.formatTime(d.createdAt)}</td>
+                    <td>${d.createdBy}</td>
+                    <td>${it.formatLastUsed(d.lastUsedAt)}</td>
+                    <td>
+                      <j:choose>
+                        <j:when test="${d.revoked}">
+                          <span class="script-sync-status script-sync-status-dismissed">REVOKED</span><br/>
+                          <span class="script-sync-muted">
+                            ${it.formatTime(d.revokedAt)}<br/>by ${d.revokedBy}
+                          </span>
+                        </j:when>
+                        <j:otherwise>
+                          <span class="script-sync-status script-sync-status-pending">ACTIVE</span>
+                        </j:otherwise>
+                      </j:choose>
+                    </td>
+                    <td>
+                      <j:if test="${!d.revoked}">
+                        <f:form method="post" action="revokeDevice" name="revoke-${d.id}" class="script-sync-inline-form">
+                          <input type="hidden" name="${h.getCrumbRequestField()}" value="${h.getCrumb(request)}" />
+                          <input type="hidden" name="deviceId" value="${d.id}" />
+                          <button type="submit" class="jenkins-button jenkins-button--danger"
+                                  data-confirm="Revoke device ${d.name}? The watcher on this device stops working immediately."
+                                  onclick="return confirm(this.getAttribute('data-confirm'));">Revoke</button>
+                        </f:form>
+                      </j:if>
+                    </td>
+                  </tr>
+                </j:forEach>
+              </tbody>
+            </table>
+          </j:otherwise>
+        </j:choose>
+      </section>
       <p>
         <strong>${it.actionableCount}</strong> actionable change(s),
         ${it.totalCount} tracked in total.
