@@ -47,6 +47,7 @@
   background: #fff0ef;
 }
 
+.script-sync-alert-ok,
 .script-sync-alert-applied {
   border-left-color: #1a7f37;
   background: #edf9f0;
@@ -69,6 +70,14 @@
 }
 
 .script-sync-status-dismissed {
+  color: #57606a;
+}
+
+.script-sync-status-active {
+  color: #1a7f37;
+}
+
+.script-sync-status-revoked {
   color: #57606a;
 }
 

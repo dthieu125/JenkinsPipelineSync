@@ -10,7 +10,7 @@
         proposed script to the Jenkins job; Dismiss drops the entry.
       </p>
       <j:if test="${it.result != ''}">
-        <div class="script-sync-alert script-sync-alert-${it.result.toLowerCase()}">
+        <div class="script-sync-alert ${it.resultClass}">
           <strong>${it.result}</strong> ${it.resultMessage}
         </div>
       </j:if>
@@ -49,7 +49,7 @@
               <tbody>
                 <j:forEach var="d" items="${it.devices}">
                   <tr>
-                    <td><strong>${d.name}</strong></td>
+                    <td><strong>${it.displayName(d)}</strong></td>
                     <td><code title="${d.id}">${d.shortId}</code></td>
                     <td>${it.formatTime(d.createdAt)}</td>
                     <td>${d.createdBy}</td>
@@ -57,13 +57,18 @@
                     <td>
                       <j:choose>
                         <j:when test="${d.revoked}">
-                          <span class="script-sync-status script-sync-status-dismissed">REVOKED</span><br/>
-                          <span class="script-sync-muted">
-                            ${it.formatTime(d.revokedAt)}<br/>by ${d.revokedBy}
-                          </span>
+                          <span class="script-sync-status script-sync-status-revoked">REVOKED</span>
+                          <j:if test="${it.hasRevokedAt(d) or it.hasRevokedBy(d)}">
+                            <br/>
+                            <span class="script-sync-muted">
+                              <j:if test="${it.hasRevokedAt(d)}">${it.formatTime(d.revokedAt)}</j:if>
+                              <j:if test="${it.hasRevokedAt(d) and it.hasRevokedBy(d)}"><br/></j:if>
+                              <j:if test="${it.hasRevokedBy(d)}">by ${d.revokedBy}</j:if>
+                            </span>
+                          </j:if>
                         </j:when>
                         <j:otherwise>
-                          <span class="script-sync-status script-sync-status-pending">ACTIVE</span>
+                          <span class="script-sync-status script-sync-status-active">ACTIVE</span>
                         </j:otherwise>
                       </j:choose>
                     </td>
@@ -73,7 +78,7 @@
                           <input type="hidden" name="${h.getCrumbRequestField()}" value="${h.getCrumb(request)}" />
                           <input type="hidden" name="deviceId" value="${d.id}" />
                           <button type="submit" class="jenkins-button jenkins-button--danger"
-                                  data-confirm="Revoke device ${d.name}? The watcher on this device stops working immediately."
+                                  data-confirm="Revoke device ${it.displayName(d)}? The watcher on this device stops working immediately."
                                   onclick="return confirm(this.getAttribute('data-confirm'));">Revoke</button>
                         </f:form>
                       </j:if>

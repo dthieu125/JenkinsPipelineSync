@@ -15,7 +15,7 @@
       <pre class="script-sync-command">${it.setupCommand}</pre>
       <p class="script-sync-muted">
         The raw code is shown only on this page, is never stored, and expires after
-        15 minutes. The setup wizard prompts for the code and device name interactively
+        ${it.enrollmentTtlMinutes} minutes. The setup wizard prompts for the code and device name interactively
         so they stay out of shell history. A new code invalidates the previous code;
         if you navigate away or close this page, generate a new code.
       </p>

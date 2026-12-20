@@ -158,30 +158,125 @@ public class SyncDashboard extends ManagementLink {
         return SyncAuthService.MAX_DEVICES;
     }
 
-    public int getEnrollmentTtlMinutes() {
-        return 15;
+    /** Enrollment-code lifetime in minutes, derived from the authoritative TTL constant. */
+    public long getEnrollmentTtlMinutes() {
+        return enrollmentTtlMinutes();
     }
 
-    /** Jenkins root URL for the current request, always ending with a slash. */
+    static long enrollmentTtlMinutes() {
+        return SyncAuthService.ENROLLMENT_TTL_MS / 60_000L;
+    }
+
+    /**
+     * Jenkins root URL for the current request, ending with a slash when
+     * non-empty; empty when Jenkins has no root URL configured.
+     */
     public String getJenkinsRootUrl() {
         Jenkins jenkins = Jenkins.get();
         String root = jenkins.getRootUrlFromRequest();
-        if (root == null || root.isEmpty()) {
+        if (root == null || root.trim().isEmpty()) {
             root = jenkins.getRootUrl();
         }
-        if (root == null || root.isEmpty()) {
-            root = "";
+        if (root == null || root.trim().isEmpty()) {
+            return "";
         }
+        root = root.trim();
         return root.endsWith("/") ? root : root + "/";
     }
 
-    /** Copy-ready setup command using the root URL without its trailing slash. */
+    /** Copy-ready setup command using the resolved root URL without its trailing slash. */
     public String getSetupCommand() {
-        String root = getJenkinsRootUrl();
-        if (root.endsWith("/")) {
+        return buildSetupCommand(getJenkinsRootUrl());
+    }
+
+    /**
+     * Builds the copy-ready PowerShell setup command for one resolved Jenkins
+     * URL. The URL is single-quoted (embedded single quotes doubled, the
+     * PowerShell escaping rule) so {@code $}, backticks and double quotes stay
+     * literal. A blank URL omits {@code -JenkinsUrl} entirely so the wizard
+     * prompts for it instead of receiving an empty value.
+     */
+    static String buildSetupCommand(String jenkinsUrl) {
+        String root = jenkinsUrl == null ? "" : jenkinsUrl.trim();
+        while (root.endsWith("/")) {
             root = root.substring(0, root.length() - 1);
         }
-        return "powershell -ExecutionPolicy Bypass -File .\\watcher\\setup.ps1 -JenkinsUrl \"" + root + "\"";
+        String base = "powershell -ExecutionPolicy Bypass -File .\\watcher\\setup.ps1";
+        if (root.isEmpty()) {
+            return base;
+        }
+        return base + " -JenkinsUrl '" + root.replace("'", "''") + "'";
+    }
+
+    /**
+     * Display name for a device: its trimmed name when set, otherwise the
+     * short id, the full id, or the supplied fallback. Never returns null.
+     */
+    static String deviceDisplayName(SyncDevice device, String fallbackId) {
+        if (device != null) {
+            String name = device.getName();
+            if (name != null && !name.trim().isEmpty()) {
+                return name.trim();
+            }
+            String shortId = device.getShortId();
+            if (shortId != null && !shortId.trim().isEmpty()) {
+                return shortId.trim();
+            }
+            String id = device.getId();
+            if (id != null && !id.trim().isEmpty()) {
+                return id.trim();
+            }
+        }
+        if (fallbackId != null && !fallbackId.trim().isEmpty()) {
+            return fallbackId.trim();
+        }
+        return "unknown device";
+    }
+
+    /** Jelly wrapper for {@link #deviceDisplayName(SyncDevice, String)}. */
+    public String displayName(SyncDevice device) {
+        return deviceDisplayName(device, device == null ? null : device.getId());
+    }
+
+    /** True when the device carries a real revocation timestamp (not the epoch). */
+    public boolean hasRevokedAt(SyncDevice device) {
+        return device != null && device.getRevokedAt() > 0;
+    }
+
+    /** True when the device carries a non-blank revoking-admin id. */
+    public boolean hasRevokedBy(SyncDevice device) {
+        return device != null && device.getRevokedBy() != null && !device.getRevokedBy().trim().isEmpty();
+    }
+
+    /**
+     * Maps a {@code ?result=} value to one fixed alert CSS class. Unknown or
+     * attacker-supplied values map to the neutral base style so the parameter
+     * is never reflected into the class attribute.
+     */
+    static String resultAlertClass(String result) {
+        if (result == null) {
+            return "";
+        }
+        switch (result.trim().toUpperCase(Locale.ROOT)) {
+            case "OK":
+            case "PRUNED":
+                return "script-sync-alert-ok";
+            case "APPLIED":
+                return "script-sync-alert-applied";
+            case "ERROR":
+            case "NOT_FOUND":
+            case "NOT_ACTIONABLE":
+            case "JOB_NOT_FOUND":
+            case "UNSUPPORTED":
+                return "script-sync-alert-error";
+            default:
+                return "";
+        }
+    }
+
+    /** Alert CSS class for the current {@code ?result=} parameter. */
+    public String getResultClass() {
+        return resultAlertClass(getResult());
     }
 
     /** "Never" for an unused device, otherwise the dashboard timestamp format. */
@@ -205,6 +300,14 @@ public class SyncDashboard extends ManagementLink {
     public Object getDynamic(String token) {
         if ("change".equals(token)) {
             return new ChangeCollection();
+        }
+        if ("generateCode".equals(token)) {
+            // POST matches doGenerateCode before getDynamic is consulted; any
+            // other verb lands here and must be 405, not Stapler's default 404.
+            StaplerRequest req = Stapler.getCurrentRequest();
+            if (req != null && !"POST".equalsIgnoreCase(req.getMethod())) {
+                throw HttpResponses.errorWithoutStack(405, "generateCode requires POST");
+            }
         }
         return null;
     }
@@ -256,11 +359,12 @@ public class SyncDashboard extends ManagementLink {
             return HttpResponses.redirectTo(req.getContextPath() + "/manage/" + URL
                     + "/?result=ERROR&message=" + encode(message));
         }
+        String jenkinsRootUrl = getJenkinsRootUrl();
         GeneratedCode view = new GeneratedCode(
                 result.getString("code"),
                 result.getLong("expiresAt"),
-                getJenkinsRootUrl(),
-                getSetupCommand());
+                jenkinsRootUrl,
+                buildSetupCommand(jenkinsRootUrl));
         return new ForwardToView(view, "index.jelly");
     }
 
@@ -278,7 +382,7 @@ public class SyncDashboard extends ManagementLink {
                 ? null : store.findDevice(lookupId);
         JSONObject result = SyncAuthService.revoke(deviceId, SyncService.currentUserId());
         if ("REVOKED".equals(result.optString("status"))) {
-            String name = before != null ? before.getName() : lookupId;
+            String name = deviceDisplayName(before, lookupId);
             String prefix = result.optBoolean("alreadyRevoked", false)
                     ? "Device was already revoked: " : "Device revoked: ";
             redirect(rsp, req.getContextPath() + "/manage/" + URL + "/", "OK", prefix + name);
@@ -347,6 +451,11 @@ public class SyncDashboard extends ManagementLink {
             return message == null ? "" : message;
         }
 
+        /** Alert CSS class for the current {@code ?result=} parameter. */
+        public String getResultClass() {
+            return resultAlertClass(getResult());
+        }
+
         @POST
         public void doPush(StaplerRequest req, StaplerResponse rsp) throws IOException {
             SyncService.checkAdminPermission();
@@ -393,6 +502,11 @@ public class SyncDashboard extends ManagementLink {
 
         public String getSetupCommand() {
             return setupCommand;
+        }
+
+        /** Enrollment-code lifetime in minutes, derived from the authoritative TTL constant. */
+        public long getEnrollmentTtlMinutes() {
+            return enrollmentTtlMinutes();
         }
 
         public String formatTime(long epochMillis) {

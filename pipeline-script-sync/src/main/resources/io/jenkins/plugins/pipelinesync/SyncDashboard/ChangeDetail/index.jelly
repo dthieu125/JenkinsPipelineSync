@@ -6,7 +6,7 @@
       <link rel="stylesheet" href="${rootURL}/plugin/pipeline-script-sync/css/script-sync.css" />
       <h1>Change for job: ${it.change.jobFullName}</h1>
       <j:if test="${it.result != ''}">
-        <div class="script-sync-alert script-sync-alert-${it.result.toLowerCase()}">
+        <div class="script-sync-alert ${it.resultClass}">
           <strong>${it.result}</strong> ${it.resultMessage}
         </div>
       </j:if>
