@@ -14,6 +14,9 @@ import java.util.List;
 import java.util.Locale;
 import jenkins.model.Jenkins;
 import net.sf.json.JSONObject;
+import org.kohsuke.stapler.ForwardToView;
+import org.kohsuke.stapler.HttpResponse;
+import org.kohsuke.stapler.HttpResponses;
 import org.kohsuke.stapler.Stapler;
 import org.kohsuke.stapler.StaplerRequest;
 import org.kohsuke.stapler.StaplerResponse;
@@ -237,6 +240,30 @@ public class SyncDashboard extends ManagementLink {
         redirect(rsp, req.getContextPath() + "/manage/" + URL + "/", result, message);
     }
 
+    /**
+     * POST /manage/script-sync/generateCode — creates a one-time enrollment code
+     * and renders it once. The response is marked no-store; the raw code is
+     * never persisted or logged.
+     */
+    @POST
+    public HttpResponse doGenerateCode(StaplerRequest req, StaplerResponse rsp) throws IOException {
+        SyncService.checkAdminPermission();
+        rsp.setHeader("Cache-Control", "no-store");
+        rsp.setHeader("Pragma", "no-cache");
+        JSONObject result = SyncAuthService.createEnrollmentCode(SyncService.currentUserId());
+        if (!"OK".equals(result.optString("status"))) {
+            String message = result.optString("message", "failed to generate enrollment code");
+            return HttpResponses.redirectTo(req.getContextPath() + "/manage/" + URL
+                    + "/?result=ERROR&message=" + encode(message));
+        }
+        GeneratedCode view = new GeneratedCode(
+                result.getString("code"),
+                result.getLong("expiresAt"),
+                getJenkinsRootUrl(),
+                getSetupCommand());
+        return new ForwardToView(view, "index.jelly");
+    }
+
     private static void redirect(StaplerResponse rsp, String baseUrl, String result, String message)
             throws IOException {
         String url = baseUrl + "?result=" + encode(result) + "&message=" + encode(message);
@@ -307,6 +334,42 @@ public class SyncDashboard extends ManagementLink {
             JSONObject result = SyncService.dismiss(change.getId());
             String detailUrl = req.getContextPath() + "/manage/" + URL + "/change/" + change.getId() + "/";
             redirect(rsp, detailUrl, result.optString("status"), result.optString("message"));
+        }
+    }
+
+    /** View model for the one-time enrollment code page (GeneratedCode/index.jelly). */
+    public static class GeneratedCode {
+
+        private final String code;
+        private final long expiresAt;
+        private final String jenkinsUrl;
+        private final String setupCommand;
+
+        public GeneratedCode(String code, long expiresAt, String jenkinsUrl, String setupCommand) {
+            this.code = code;
+            this.expiresAt = expiresAt;
+            this.jenkinsUrl = jenkinsUrl;
+            this.setupCommand = setupCommand;
+        }
+
+        public String getCode() {
+            return code;
+        }
+
+        public long getExpiresAt() {
+            return expiresAt;
+        }
+
+        public String getJenkinsUrl() {
+            return jenkinsUrl;
+        }
+
+        public String getSetupCommand() {
+            return setupCommand;
+        }
+
+        public String formatTime(long epochMillis) {
+            return formatTimestamp(epochMillis);
         }
     }
 }
