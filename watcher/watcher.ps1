@@ -183,15 +183,90 @@ function Invoke-JenkinsApi {
     }
 }
 
-function Get-JobNameForFile {
-    param([string]$FileName)
+function Get-RelativePathForFile {
+    param([string]$FilePath)
+    $full = [IO.Path]::GetFullPath($FilePath)
+    $root = [IO.Path]::GetFullPath($watchFolder).TrimEnd('\', '/')
+    $rootPrefix = $root + [IO.Path]::DirectorySeparatorChar
+    if ($full.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        $rel = $full.Substring($rootPrefix.Length)
+    } else {
+        $rel = [IO.Path]::GetFileName($full)
+    }
+    return ($rel.TrimStart('\', '/') -replace '\\', '/')
+}
+
+function Get-MappingForFile {
+    param([string]$RelativePath)
+    $normalized = (([string]$RelativePath) -replace '\\', '/').TrimStart('/')
+    $lower = $normalized.ToLowerInvariant()
+    $withoutExt = $normalized
+    $withoutExtLower = $lower
+    if ($lower.EndsWith('.groovy', [StringComparison]::OrdinalIgnoreCase)) {
+        $withoutExt = $normalized.Substring(0, $normalized.Length - 7)
+        $withoutExtLower = $lower.Substring(0, $lower.Length - 7)
+    }
+    $derived = $withoutExt
     if ($cfg.JobMap) {
-        $prop = $cfg.JobMap.PSObject.Properties[$FileName]
-        if ($prop) {
-            return [string]$prop.Value
+        $entries = @{}
+        foreach ($prop in $cfg.JobMap.PSObject.Properties) {
+            $key = (([string]$prop.Name) -replace '\\', '/').TrimStart('/')
+            while ($key.StartsWith('./')) { $key = $key.Substring(2) }
+            $entries[$key.ToLowerInvariant()] = [string]$prop.Value
+        }
+        $candidates = New-Object System.Collections.ArrayList
+        $null = $candidates.Add($lower)
+        $null = $candidates.Add($withoutExtLower)
+        foreach ($candidate in $candidates) {
+            if ($entries.ContainsKey($candidate)) {
+                $value = (($entries[$candidate] -replace '\\', '/').Trim()).TrimStart('/')
+                if ($value) {
+                    return @{ jobName = $value; mapped = $true }
+                }
+            }
         }
     }
-    return [IO.Path]::GetFileNameWithoutExtension($FileName)
+    return @{ jobName = $derived; mapped = $false }
+}
+
+function Get-GroovyFiles {
+    param([string]$Root)
+    $result = New-Object System.Collections.ArrayList
+    $pending = New-Object System.Collections.Stack
+    $pending.Push($Root)
+    while ($pending.Count -gt 0) {
+        $dir = [string]$pending.Pop()
+        $children = @()
+        try {
+            $children = @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue)
+        } catch {
+            continue
+        }
+        foreach ($child in $children) {
+            $isReparse = ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0
+            if ($isReparse) {
+                if (-not $global:reparseWarningShown) {
+                    $global:reparseWarningShown = $true
+                    Write-Host "[warn] skipping reparse point '$($child.FullName)' (junction or symbolic link)."
+                }
+                continue
+            }
+            if ($child.PSIsContainer) {
+                $pending.Push($child.FullName)
+            } elseif ($child.Name.EndsWith('.groovy', [StringComparison]::OrdinalIgnoreCase)) {
+                $null = $result.Add($child.FullName)
+            }
+        }
+    }
+    return $result
+}
+
+function Write-Once {
+    param([string]$Key, [string]$Message)
+    if (-not $global:loggedMessages.ContainsKey($Key)) {
+        $global:loggedMessages[$Key] = $true
+        Write-Host $Message
+    }
 }
 
 function Get-ScriptHash {
@@ -310,6 +385,9 @@ function Show-VsCodeDiff {
         New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
     }
     $safeName = ($JobName -replace '[^A-Za-z0-9._-]', '_')
+    if ($safeName.Length -gt 60) {
+        $safeName = $safeName.Substring(0, 60)
+    }
     $tmp = Join-Path $tempDir ("$safeName.remote." + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.groovy')
     [IO.File]::WriteAllText($tmp, $RemoteScript, $utf8NoBom)
     $null = $global:tempFiles.Add($tmp)
@@ -572,13 +650,16 @@ Remove-OldTempFiles
 
 Write-Host "Pipeline Script Sync watcher v$watcherVersion"
 
-# Initial pass: with no saved state, local files are authoritative once (or
-# pull Jenkins first when -InitialPull is specified). With saved state the
-# normal two-way state machine runs.
-$initialFiles = Get-ChildItem -LiteralPath $watchFolder -Filter '*.groovy' -File -ErrorAction SilentlyContinue
+# Initial pass: process every file currently under WatchFolder. First contact
+# is decided per file by the saved known hash; local files are never pushed.
+# Startup set: only files that exist now may be overwritten by -InitialPull.
+$initialFiles = @(Get-GroovyFiles -Root $watchFolder)
+foreach ($f in $initialFiles) {
+    $null = $global:startupFiles.Add([IO.Path]::GetFullPath([string]$f))
+}
 foreach ($f in $initialFiles) {
     try {
-        Sync-OneFile -FilePath $f.FullName -IsRescan
+        Sync-OneFile -FilePath ([string]$f)
     } catch {
         Write-Host "[error] $($_.Exception.Message)"
     }
@@ -587,32 +668,36 @@ foreach ($f in $initialFiles) {
 $watcher = New-Object System.IO.FileSystemWatcher
 $watcher.Path = $watchFolder
 $watcher.Filter = '*.groovy'
-$watcher.IncludeSubdirectories = $false
+$watcher.IncludeSubdirectories = $true
 $watcher.NotifyFilter = [IO.NotifyFilters]'FileName, LastWrite, Size'
 $watcher.EnableRaisingEvents = $true
 
 Write-Host ''
 Write-Host 'Pipeline Script Sync watcher running:'
 Write-Host "  Jenkins : $jenkinsUrl"
+Write-Host "  Auth    : $authMode"
 Write-Host "  Folder  : $watchFolder"
 Write-Host "  State   : $stateFile"
+if ($tokenFile -and $authMode -eq 'device token') {
+    Write-Host "  Token   : $tokenFile"
+}
 Write-Host "  Debounce: ${debounceMs}ms   Rescan: ${rescanSec}s"
 Write-Host 'Press Ctrl+C to stop.'
 
 $eventAction = {
-    $name = $Event.SourceEventArgs.Name
+    $name = ([string]$Event.SourceEventArgs.Name) -replace '\\', '/'
+    $name = $name.TrimStart('/')
     $oldName = $null
     $oldNameProp = $Event.SourceEventArgs.PSObject.Properties['OldName']
-    if ($oldNameProp) {
-        $oldName = $oldNameProp.Value
+    if ($oldNameProp -and $oldNameProp.Value) {
+        $oldName = ([string]$oldNameProp.Value) -replace '\\', '/'
+        $oldName = $oldName.TrimStart('/')
     }
     $tbl = $Event.MessageData
     [System.Threading.Monitor]::Enter($tbl.SyncRoot)
     try {
-        $tbl[$name] = Get-Date
-        if ($oldName -and $oldName -ne $name) {
-            $tbl[$oldName] = Get-Date
-        }
+        if ($name) { $tbl[$name] = Get-Date }
+        if ($oldName -and $oldName -ne $name) { $tbl[$oldName] = Get-Date }
     } finally {
         [System.Threading.Monitor]::Exit($tbl.SyncRoot)
     }
@@ -625,6 +710,16 @@ Register-ObjectEvent $watcher Deleted -SourceIdentifier 'PipelineScriptSync.Dele
     -MessageData $global:pendingFiles -Action $eventAction | Out-Null
 Register-ObjectEvent $watcher Renamed -SourceIdentifier 'PipelineScriptSync.Renamed' `
     -MessageData $global:pendingFiles -Action $eventAction | Out-Null
+
+$errorAction = {
+    if ($Event.SourceEventArgs.Exception -is [System.IO.InternalBufferOverflowException]) {
+        Write-Host '[warn] watcher buffer overflow; scheduling a full rescan'
+        $signals = $Event.MessageData
+        $signals['overflow'] = $true
+    }
+}
+Register-ObjectEvent $watcher Error -SourceIdentifier 'PipelineScriptSync.Error' `
+    -MessageData $global:watcherSignals -Action $errorAction | Out-Null
 
 $lastRescan = Get-Date
 $currentRescanSec = $rescanSec
@@ -656,7 +751,7 @@ try {
                 [System.Threading.Monitor]::Exit($global:pendingFiles.SyncRoot)
             }
             if ($due) {
-                $path = Join-Path $watchFolder $name
+                $path = Join-Path $watchFolder ($name -replace '/', '\')
                 try {
                     Sync-OneFile -FilePath $path
                 } catch {
@@ -665,11 +760,16 @@ try {
             }
         }
 
-        if (($now - $lastRescan).TotalSeconds -ge $currentRescanSec) {
+        $overflow = $false
+        if ($global:watcherSignals['overflow']) {
+            $global:watcherSignals['overflow'] = $false
+            $overflow = $true
+        }
+        if ($overflow -or ($now - $lastRescan).TotalSeconds -ge $currentRescanSec) {
             $lastRescan = $now
-            foreach ($f in (Get-ChildItem -LiteralPath $watchFolder -Filter '*.groovy' -File -ErrorAction SilentlyContinue)) {
+            foreach ($f in @(Get-GroovyFiles -Root $watchFolder)) {
                 try {
-                    Sync-OneFile -FilePath $f.FullName
+                    Sync-OneFile -FilePath ([string]$f)
                 } catch {
                     Write-Host "[error] $($_.Exception.Message)"
                 }
@@ -692,7 +792,7 @@ try {
     } catch {
     }
     foreach ($id in @('PipelineScriptSync.Changed', 'PipelineScriptSync.Created',
-            'PipelineScriptSync.Deleted', 'PipelineScriptSync.Renamed')) {
+            'PipelineScriptSync.Deleted', 'PipelineScriptSync.Renamed', 'PipelineScriptSync.Error')) {
         try {
             Unregister-Event -SourceIdentifier $id -ErrorAction SilentlyContinue
         } catch {
