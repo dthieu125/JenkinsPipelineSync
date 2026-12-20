@@ -10,15 +10,19 @@
 #   powershell -ExecutionPolicy Bypass -File watcher.ps1 -Config config.json
 #   powershell -ExecutionPolicy Bypass -File watcher.ps1 -Config config.json -InitialPull
 #
-# Config JSON fields:
+# Config JSON fields (device token style, recommended):
 #   JenkinsUrl   e.g. "https://jenkins.example.com/jenkins" (include context path)
-#   UserId       Jenkins user id, e.g. "admin"
-#   ApiTokenEnv  name of the env var holding the API token (never the token)
-#   WatchFolder  folder containing one .groovy file per job
-#   JobMap       optional explicit map: { "deploy.groovy": "folder/deploy" }
-#                When omitted, file base name == job name.
+#   WatchFolder  folder containing .groovy files (subfolders are watched recursively)
+#   TokenFile    DPAPI-protected device token file created by setup.ps1;
+#                a relative path is resolved next to the config file
+#   JobMap       optional explicit map: { "team/app/deploy.groovy": "team/app/deploy" }
+#                When omitted, the relative path without .groovy is the job name.
 #   DebounceMs   how long to wait for edits to settle (default 2000)
 #   RescanSec    periodic two-way rescan interval (default 30)
+#
+# Legacy admin style (still supported):
+#   UserId       Jenkins user id with ADMINISTER permission
+#   ApiTokenEnv  name of the env var holding the API token (never the token)
 #
 # Sync hashes/state are persisted next to the config file
 # (<config>.state.json) so restarting the watcher does not blindly push
@@ -32,7 +36,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-$watcherVersion = '1.0.0'
+$watcherVersion = '2.0.0'
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 if (-not (Test-Path -LiteralPath $Config)) {
@@ -41,8 +45,8 @@ if (-not (Test-Path -LiteralPath $Config)) {
 $configPath = (Resolve-Path -LiteralPath $Config).Path
 $cfg = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
 
-if (-not $cfg.JenkinsUrl -or -not $cfg.UserId -or -not $cfg.WatchFolder) {
-    throw 'Config must define JenkinsUrl, UserId and WatchFolder.'
+if (-not $cfg.JenkinsUrl -or -not $cfg.WatchFolder) {
+    throw 'Config must define JenkinsUrl and WatchFolder.'
 }
 $jenkinsUrl = ([string]$cfg.JenkinsUrl).TrimEnd('/')
 try {
@@ -55,9 +59,8 @@ try {
 }
 $isLocalHost = $parsedUrl.Host -eq 'localhost' -or $parsedUrl.Host -eq '127.0.0.1' -or $parsedUrl.Host -eq '::1'
 if ($parsedUrl.Scheme -eq 'http' -and -not $isLocalHost) {
-    Write-Host '[warn] JenkinsUrl uses plain HTTP; the API token is sent unencrypted. Use HTTPS for non-local Jenkins.'
+    Write-Host '[warn] JenkinsUrl uses plain HTTP; credentials are sent unencrypted. Use HTTPS for non-local Jenkins.'
 }
-$userId = [string]$cfg.UserId
 $watchFolder = [string]$cfg.WatchFolder
 if (-not (Test-Path -LiteralPath $watchFolder -PathType Container)) {
     throw "WatchFolder does not exist or is not a folder: $watchFolder"
@@ -65,20 +68,67 @@ if (-not (Test-Path -LiteralPath $watchFolder -PathType Container)) {
 $watchFolder = (Resolve-Path -LiteralPath $watchFolder).Path
 $debounceMs = if ($cfg.DebounceMs) { [int]$cfg.DebounceMs } else { 2000 }
 $rescanSec = if ($cfg.RescanSec) { [int]$cfg.RescanSec } else { 30 }
-$tokenEnvName = if ($cfg.ApiTokenEnv) { [string]$cfg.ApiTokenEnv } else { 'JENKINS_API_TOKEN' }
-$stateFile = Join-Path (Split-Path -Parent $configPath) ((Split-Path -Leaf $configPath) + '.state.json')
+$configDir = Split-Path -Parent $configPath
+$stateFile = Join-Path $configDir ((Split-Path -Leaf $configPath) + '.state.json')
 
-$token = [Environment]::GetEnvironmentVariable($tokenEnvName)
-if (-not $token) {
-    throw "Environment variable '$tokenEnvName' is not set. Set it to your Jenkins API token."
+$authMode = $null
+$tokenFile = $null
+$token = $null
+if ($cfg.TokenFile) {
+    $tokenFile = [string]$cfg.TokenFile
+    if (-not [IO.Path]::IsPathRooted($tokenFile)) {
+        $tokenFile = Join-Path $configDir $tokenFile
+    }
+    $tokenFile = [IO.Path]::GetFullPath($tokenFile)
+    if (-not (Test-Path -LiteralPath $tokenFile)) {
+        throw "Token file not found: $tokenFile. Run setup.ps1 to enroll this machine."
+    }
+    try {
+        $cipherText = (Get-Content -LiteralPath $tokenFile -Raw).Trim()
+        $secureToken = ConvertTo-SecureString -String $cipherText
+        $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureToken)
+        try {
+            $token = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+        } finally {
+            [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+        }
+    } catch {
+        throw 'The token file cannot be decrypted by this Windows user or on this machine. Run setup.ps1 again to enroll this machine.'
+    }
+    if (-not $token) {
+        throw "Token file is empty: $tokenFile. Run setup.ps1 to enroll this machine."
+    }
+    if ($cfg.UserId) {
+        Write-Host '[warn] TokenFile is set; legacy UserId/ApiTokenEnv fields are ignored.'
+    }
+    $authHeaders = @{ 'X-Script-Sync-Token' = $token }
+    $authMode = 'device token'
+} elseif ($cfg.UserId) {
+    $userId = [string]$cfg.UserId
+    $tokenEnvName = if ($cfg.ApiTokenEnv) { [string]$cfg.ApiTokenEnv } else { 'JENKINS_API_TOKEN' }
+    $legacyToken = [Environment]::GetEnvironmentVariable($tokenEnvName)
+    if (-not $legacyToken) {
+        throw "Environment variable '$tokenEnvName' is not set. Set it to your Jenkins API token."
+    }
+    $pair = "$($userId):$($legacyToken)"
+    $authHeaders = @{ Authorization = 'Basic ' + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($pair)) }
+    $authMode = 'legacy Basic'
+} else {
+    throw 'Config must define either TokenFile (device token style) or UserId + ApiTokenEnv (legacy Basic style).'
 }
-$pair = "$($userId):$($token)"
-$basicAuth = 'Basic ' + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($pair))
+$script:authHeaders = $authHeaders
 
 $global:apiFailCount = 0
 $global:fileStates = @{}
 $global:pendingFiles = [hashtable]::Synchronized(@{})
+$global:watcherSignals = [hashtable]::Synchronized(@{ overflow = $false })
 $global:tempFiles = New-Object System.Collections.ArrayList
+$global:startupFiles = New-Object 'System.Collections.Generic.HashSet[string]'
+$global:loggedMessages = @{}
+$global:authHintShown = $false
+$global:reparseWarningShown = $false
+$script:lastApiStatus = 0
+$script:lastApiError = ''
 $tempDir = Join-Path ([IO.Path]::GetTempPath()) 'pipeline-script-sync'
 
 function Invoke-JenkinsApi {
@@ -93,26 +143,29 @@ function Invoke-JenkinsApi {
         $qs = ($Query.Keys | ForEach-Object { "$_=" + [Uri]::EscapeDataString([string]$Query[$_]) }) -join '&'
         if ($qs) { $url = "$url`?$qs" }
     }
+    $script:lastApiStatus = 0
+    $script:lastApiError = ''
     try {
         if ($JsonBody) {
             $bodyBytes = [Text.Encoding]::UTF8.GetBytes($JsonBody)
             $result = Invoke-RestMethod -Uri $url -Method $Method -Body $bodyBytes `
-                -ContentType 'application/json; charset=utf-8' -Headers @{ Authorization = $basicAuth }
+                -ContentType 'application/json; charset=utf-8' -Headers $script:authHeaders -TimeoutSec 30
         } else {
-            $result = Invoke-RestMethod -Uri $url -Method $Method -Headers @{ Authorization = $basicAuth }
+            $result = Invoke-RestMethod -Uri $url -Method $Method -Headers $script:authHeaders -TimeoutSec 30
         }
         $global:apiFailCount = 0
         return $result
     } catch {
         $global:apiFailCount = [int]$global:apiFailCount + 1
-        $statusCode = ''
+        $statusCode = 0
         try {
             if ($_.Exception.Response -and $_.Exception.Response.StatusCode) {
                 $statusCode = [int]$_.Exception.Response.StatusCode
             }
         } catch {
-            $statusCode = ''
+            $statusCode = 0
         }
+        $script:lastApiStatus = $statusCode
         $detail = $null
         if ($_.ErrorDetails -and $_.ErrorDetails.Message) {
             $detail = $_.ErrorDetails.Message
@@ -120,7 +173,12 @@ function Invoke-JenkinsApi {
         if (-not $detail) {
             $detail = $_.Exception.Message
         }
+        $script:lastApiError = [string]$detail
         Write-Host ("[error] {0} {1} failed (HTTP {2}): {3}" -f $Method, $Path, $statusCode, $detail)
+        if ($authMode -eq 'device token' -and ($statusCode -eq 401 -or $statusCode -eq 403) -and -not $global:authHintShown) {
+            $global:authHintShown = $true
+            Write-Host '[auth] device token rejected (revoked or invalid). Re-run setup.ps1 with a new enrollment code, then restart the watcher.'
+        }
         return $null
     }
 }
