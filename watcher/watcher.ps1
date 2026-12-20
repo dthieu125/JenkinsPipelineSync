@@ -410,7 +410,7 @@ function Clear-PendingFields {
 }
 
 function Open-Conflict {
-    param([string]$FilePath, [string]$JobName, [string]$LocalHash, [string]$RemoteHash, $State)
+    param([string]$DisplayPath, [string]$FilePath, [string]$JobName, [string]$LocalHash, [string]$RemoteHash, $State)
     if ($State.conflictLocalHash -eq $LocalHash -and $State.conflictRemoteHash -eq $RemoteHash) {
         return
     }
@@ -421,17 +421,17 @@ function Open-Conflict {
     $State.conflictLocalHash = $LocalHash
     $State.conflictRemoteHash = $RemoteHash
     Save-State
-    Write-Host "[conflict] both sides changed for '$JobName'; opening VS Code diff (once per revision pair)."
+    Write-Host "[conflict] both sides changed for '$DisplayPath' (job '$JobName'); opening VS Code diff (once per revision pair)."
     Show-VsCodeDiff -LocalPath $FilePath -RemoteScript ([string]$pull.script) -JobName $JobName
 }
 
 function Pull-RemoteChange {
-    param([string]$FilePath, [string]$JobName, $State)
+    param([string]$DisplayPath, [string]$FilePath, [string]$JobName, $State)
     $pull = Invoke-JenkinsApi -Method Get -Path 'script-sync-api/pull' -Query @{ job = $JobName }
     if (-not $pull) {
         return
     }
-    Write-Host "[pull] remote change for '$JobName' -> updating local file."
+    Write-Host "[pull] remote change for job '$JobName' -> updating local file '$DisplayPath'."
     $hadBom = Test-Utf8Bom $FilePath
     Write-TextFilePreserveEncoding -Path $FilePath -Text ([string]$pull.script) -HadBom $hadBom
     $newHash = if ($pull.scriptHash) { [string]$pull.scriptHash } else { Get-ScriptHash ([string]$pull.script) }
@@ -444,9 +444,9 @@ function Pull-RemoteChange {
 }
 
 function Report-LocalChange {
-    param([string]$JobName, [string]$LocalScript, [string]$FilePath, [string]$LocalHash,
+    param([string]$DisplayPath, [string]$JobName, [string]$LocalScript, [string]$FilePath, [string]$LocalHash,
         [string]$RemoteHash, $State)
-    Write-Host "[report] local edit of '$JobName' -> reporting to Jenkins."
+    Write-Host "[report] $DisplayPath -> job '$JobName'; reporting local change."
     $body = @{
         jobFullName = $JobName
         script      = $LocalScript
@@ -475,17 +475,73 @@ function Report-LocalChange {
     }
 }
 
-function Sync-OneFile {
-    param([string]$FilePath, [switch]$IsRescan)
+function Report-FirstContact {
+    param([string]$DisplayPath, [string]$JobName, [string]$LocalScript, [string]$FilePath,
+        [string]$LocalHash, [string]$RemoteHash, $State)
+    $body = @{
+        jobFullName = $JobName
+        script      = $LocalScript
+        localPath   = $FilePath
+        note        = 'reported by watcher'
+    } | ConvertTo-Json -Depth 3
+    $res = Invoke-JenkinsApi -Method Post -Path 'script-sync-api/report' -JsonBody $body
+    if (-not $res) {
+        $code = [int]$script:lastApiStatus
+        if ($code -ne 401 -and $code -ne 403) {
+            Write-Once -Key ("error|" + $FilePath + "|firstreport|" + $code) `
+                -Message "[error] initial report for '$DisplayPath' -> job '$JobName' failed (HTTP $code); will retry on rescan."
+        }
+        return
+    }
+    $status = [string]$res.status
+    if ($status -eq 'REPORTED') {
+        $State.known = $RemoteHash
+        $State.pendingProposedHash = $LocalHash
+        $State.pendingId = [string]$res.id
+        $State.pendingBaseHash = $RemoteHash
+        $State.dismissedHash = $null
+        Save-State
+        Write-Host "[report] initial difference for '$DisplayPath' -> job '$JobName'; waiting for review."
+    } elseif ($status -eq 'UNCHANGED') {
+        $State.known = $LocalHash
+        Clear-PendingFields $State
+        $State.dismissedHash = $null
+        Save-State
+        Write-Once -Key ("seed|" + $FilePath) `
+            -Message "[seed] '$DisplayPath' matches job '$JobName'; no action."
+    } elseif ($status -eq 'JOB_NOT_FOUND') {
+        Write-Once -Key ("skip|" + $FilePath + "|missing") `
+            -Message "[skip] job '$JobName' does not exist on Jenkins; not creating it."
+    } elseif ($status -eq 'UNSUPPORTED') {
+        Write-Once -Key ("skip|" + $FilePath + "|noninline") `
+            -Message "[skip] job '$JobName' is not inline"
+    } elseif ($status -eq 'UNAUTHORIZED' -or $status -eq 'FORBIDDEN') {
+        # Invoke-JenkinsApi already logged the one-time auth hint.
+    } else {
+        Write-Once -Key ("error|" + $FilePath + "|firstreport|" + $status) `
+            -Message "[error] initial report for '$DisplayPath' -> job '$JobName' failed: $status; will retry on rescan."
+    }
+}
 
-    $fileName = [IO.Path]::GetFileName($FilePath)
+function Sync-OneFile {
+    param([string]$FilePath)
+
+    $fullPath = [IO.Path]::GetFullPath($FilePath)
+    $fileName = [IO.Path]::GetFileName($fullPath)
     if (-not $fileName.EndsWith('.groovy', [StringComparison]::OrdinalIgnoreCase)) {
         return
     }
-    $jobName = Get-JobNameForFile $fileName
-    $stateKey = [IO.Path]::GetFullPath($FilePath)
-    if (-not (Test-Path -LiteralPath $FilePath)) {
-        Write-Host "[deleted] local file '$fileName' no longer exists; dropping saved state."
+    $stateKey = $fullPath
+    $relativePath = Get-RelativePathForFile $fullPath
+    $mapping = Get-MappingForFile $relativePath
+    $jobName = [string]$mapping.jobName
+    $baseName = [IO.Path]::GetFileNameWithoutExtension($fileName)
+    if ($jobName -ne $baseName) {
+        Write-Once -Key ("map|" + $fullPath) -Message "[map] '$relativePath' -> job '$jobName'."
+    }
+    if (-not (Test-Path -LiteralPath $fullPath)) {
+        Write-Host "[deleted] local file '$relativePath' no longer exists; dropping saved state."
+        $null = $global:startupFiles.Remove($stateKey)
         if ($global:fileStates.ContainsKey($stateKey)) {
             $global:fileStates.Remove($stateKey)
             Save-State
@@ -493,13 +549,13 @@ function Sync-OneFile {
         return
     }
     try {
-        $localScript = Read-TextFileWithRetry $FilePath
+        $localScript = Read-TextFileWithRetry $fullPath
     } catch {
-        Write-Host "[warn] Could not read '$fileName' (file locked?): $($_.Exception.Message)"
+        Write-Host "[warn] Could not read '$relativePath' (file locked?): $($_.Exception.Message)"
         return
     }
     if ([string]::IsNullOrWhiteSpace($localScript)) {
-        Write-Host "[skip] '$fileName' is empty; ignoring until it has content."
+        Write-Host "[skip] '$relativePath' is empty; ignoring until it has content."
         return
     }
     $localHash = Get-ScriptHash $localScript
@@ -507,10 +563,19 @@ function Sync-OneFile {
 
     $status = Invoke-JenkinsApi -Method Get -Path 'script-sync-api/status' -Query @{ job = $jobName }
     if (-not $status) {
+        $statusCode = [int]$script:lastApiStatus
+        if ($statusCode -eq 404) {
+            Write-Once -Key ("skip|" + $fullPath + "|missing") `
+                -Message "[skip] job '$jobName' does not exist on Jenkins; not creating it."
+        } elseif ($statusCode -ne 401 -and $statusCode -ne 403) {
+            Write-Once -Key ("error|" + $fullPath + "|status|" + $statusCode) `
+                -Message "[error] could not read status for job '$jobName' (HTTP $statusCode); will retry on rescan."
+        }
         return
     }
     if ([string]$status.definitionType -ne 'inline') {
-        Write-Host "[skip] job '$jobName' is not inline (definitionType=$($status.definitionType))."
+        Write-Once -Key ("skip|" + $fullPath + "|noninline") `
+            -Message "[skip] job '$jobName' is not inline"
         return
     }
     $remoteHash = [string]$status.scriptHash
@@ -521,6 +586,7 @@ function Sync-OneFile {
 
     # 1) Already in sync.
     if ($remoteHash -eq $localHash) {
+        $firstMatch = (-not $state.known)
         $changed = $false
         if ($state.known -ne $localHash) { $state.known = $localHash; $changed = $true }
         if ($state.pendingProposedHash -or $state.dismissedHash -or $state.conflictLocalHash) {
@@ -531,10 +597,14 @@ function Sync-OneFile {
             $changed = $true
         }
         if ($changed) { Save-State }
+        if ($firstMatch) {
+            Write-Once -Key ("seed|" + $fullPath) `
+                -Message "[seed] '$relativePath' already matches job '$jobName'; no action."
+        }
         return
     }
 
-    # 2) Waiting for review on Jenkins (C1: never pull over pending local edits).
+    # 2) Waiting for review on Jenkins (never pull over pending local edits).
     if ($state.pendingProposedHash) {
         $match = $null
         foreach ($c in $actionable) {
@@ -546,10 +616,10 @@ function Sync-OneFile {
         if ($match) {
             if ($state.pendingBaseHash -and $remoteHash -ne [string]$state.pendingBaseHash) {
                 Clear-PendingFields $state
-                Open-Conflict -FilePath $FilePath -JobName $jobName -LocalHash $localHash `
-                    -RemoteHash $remoteHash -State $state
+                Open-Conflict -DisplayPath $relativePath -FilePath $fullPath -JobName $jobName `
+                    -LocalHash $localHash -RemoteHash $remoteHash -State $state
             } else {
-                Write-Host "[wait] '$jobName' has pending change id=$($state.pendingId); waiting for review on Jenkins."
+                Write-Host "[wait] '$relativePath' (job '$jobName') has pending change id=$($state.pendingId); waiting for review on Jenkins."
             }
             return
         }
@@ -557,7 +627,7 @@ function Sync-OneFile {
         Clear-PendingFields $state
         $state.dismissedHash = $localHash
         Save-State
-        Write-Host "[dismissed] pending change for '$jobName' is no longer active; keeping local file."
+        Write-Host "[dismissed] pending change for '$relativePath' (job '$jobName') is no longer active; keeping local file."
         return
     }
 
@@ -567,8 +637,8 @@ function Sync-OneFile {
             if ($state.known -and $remoteHash -eq $state.known) {
                 return
             }
-            Open-Conflict -FilePath $FilePath -JobName $jobName -LocalHash $localHash `
-                -RemoteHash $remoteHash -State $state
+            Open-Conflict -DisplayPath $relativePath -FilePath $fullPath -JobName $jobName `
+                -LocalHash $localHash -RemoteHash $remoteHash -State $state
         } else {
             $state.dismissedHash = $null
             Save-State
@@ -595,47 +665,48 @@ function Sync-OneFile {
 
     $known = $state.known
 
-    # 5) First contact for this file / session.
+    # 5) First contact: the job exists and is inline, and the hashes differ.
+    #    -InitialPull applies only to files present at watcher startup.
     if (-not $known) {
-        if ($IsRescan) {
-            if ($InitialPull) {
-                $pull = Invoke-JenkinsApi -Method Get -Path 'script-sync-api/pull' -Query @{ job = $jobName }
-                if ($pull) {
-                    Write-Host "[pull] initial sync of '$jobName' from Jenkins -> local file."
-                    $hadBom = Test-Utf8Bom $FilePath
-                    Write-TextFilePreserveEncoding -Path $FilePath -Text ([string]$pull.script) -HadBom $hadBom
-                    $state.known = if ($pull.scriptHash) { [string]$pull.scriptHash } else { Get-ScriptHash ([string]$pull.script) }
-                    Save-State
+        if ($InitialPull -and $global:startupFiles.Contains($fullPath)) {
+            $pull = Invoke-JenkinsApi -Method Get -Path 'script-sync-api/pull' -Query @{ job = $jobName }
+            if (-not $pull) {
+                $pullCode = [int]$script:lastApiStatus
+                if ($pullCode -ne 401 -and $pullCode -ne 403) {
+                    Write-Once -Key ("error|" + $fullPath + "|initialpull|" + $pullCode) `
+                        -Message "[error] initial pull of '$relativePath' from job '$jobName' failed (HTTP $pullCode); will retry on rescan."
                 }
-            } else {
-                Write-Host "[push] initial sync of '$fileName' -> job '$jobName'."
-                $body = @{ jobFullName = $jobName; script = $localScript } | ConvertTo-Json -Depth 3
-                $res = Invoke-JenkinsApi -Method Post -Path 'script-sync-api/push' -JsonBody $body
-                if ($res -and ($res.status -eq 'APPLIED' -or $res.status -eq 'UNCHANGED')) {
-                    $state.known = $localHash
-                    Save-State
-                }
+                return
             }
-        } else {
-            Report-LocalChange -JobName $jobName -LocalScript $localScript -FilePath $FilePath `
-                -LocalHash $localHash -RemoteHash $remoteHash -State $state
+            Write-Host "[pull] initial sync of '$relativePath' from job '$jobName'."
+            $hadBom = Test-Utf8Bom $fullPath
+            Write-TextFilePreserveEncoding -Path $fullPath -Text ([string]$pull.script) -HadBom $hadBom
+            $state.known = if ($pull.scriptHash) { [string]$pull.scriptHash } else { Get-ScriptHash ([string]$pull.script) }
+            Clear-PendingFields $state
+            $state.dismissedHash = $null
+            $state.conflictLocalHash = $null
+            $state.conflictRemoteHash = $null
+            Save-State
+            return
         }
+        Report-FirstContact -DisplayPath $relativePath -JobName $jobName -LocalScript $localScript `
+            -FilePath $fullPath -LocalHash $localHash -RemoteHash $remoteHash -State $state
         return
     }
 
     # 6) Normal two-way state machine.
     if ($remoteHash -ne $known -and $localHash -eq $known) {
-        Pull-RemoteChange -FilePath $FilePath -JobName $jobName -State $state
+        Pull-RemoteChange -DisplayPath $relativePath -FilePath $fullPath -JobName $jobName -State $state
         return
     }
     if ($remoteHash -eq $known -and $localHash -ne $known) {
-        Report-LocalChange -JobName $jobName -LocalScript $localScript -FilePath $FilePath `
-            -LocalHash $localHash -RemoteHash $remoteHash -State $state
+        Report-LocalChange -DisplayPath $relativePath -JobName $jobName -LocalScript $localScript `
+            -FilePath $fullPath -LocalHash $localHash -RemoteHash $remoteHash -State $state
         return
     }
     if ($remoteHash -ne $known -and $localHash -ne $known) {
-        Open-Conflict -FilePath $FilePath -JobName $jobName -LocalHash $localHash `
-            -RemoteHash $remoteHash -State $state
+        Open-Conflict -DisplayPath $relativePath -FilePath $fullPath -JobName $jobName `
+            -LocalHash $localHash -RemoteHash $remoteHash -State $state
         return
     }
     # Known hash changed remotely or locally in an unexpected way: resync base.
