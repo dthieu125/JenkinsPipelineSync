@@ -53,6 +53,16 @@
   background: #edf9f0;
 }
 
+.script-sync-alert-stale {
+  border-left-color: #b26a00;
+  background: #fff8e5;
+}
+
+.script-sync-alert-dismissed {
+  border-left-color: #57606a;
+  background: #f6f8fa;
+}
+
 .script-sync-status {
   font-weight: 700;
 }

@@ -63,10 +63,24 @@ public class SyncDashboardSetupUiTest {
         return wc;
     }
 
-    /** Restricts Overall/ADMINISTER to admin only; every other user gets nothing. */
-    private void useAdminOnlyMockStrategy() {
+    /**
+     * admin gets Overall/ADMINISTER; alice gets only Overall/READ. A non-admin
+     * POST therefore passes authentication, crumb and dispatch layers and is
+     * decided by the handler's {@code checkAdminPermission()}.
+     */
+    private void useMockStrategyWithNonAdminRead() {
         r.jenkins.setAuthorizationStrategy(new MockAuthorizationStrategy()
-                .grant(Jenkins.ADMINISTER).everywhere().to("admin"));
+                .grant(Jenkins.ADMINISTER).everywhere().to("admin")
+                .grant(Jenkins.READ).everywhere().to("alice"));
+    }
+
+    /** Fetches a session-bound crumb as the given client and attaches it as a header. */
+    private void addCrumb(JenkinsRule.WebClient wc, WebRequest request) throws Exception {
+        WebResponse crumbResponse = wc.getPage(webRequest("crumbIssuer/api/json", HttpMethod.GET))
+                .getWebResponse();
+        assertEquals(200, crumbResponse.getStatusCode());
+        JSONObject crumbJson = JSONObject.fromObject(crumbResponse.getContentAsString());
+        request.setAdditionalHeader(crumbJson.getString("crumbRequestField"), crumbJson.getString("crumb"));
     }
 
     private WebRequest webRequest(String path, HttpMethod method) throws Exception {
@@ -230,6 +244,14 @@ public class SyncDashboardSetupUiTest {
         HtmlPage afterPush = pushButton.click();
         assertEquals("APPLIED", PluginImpl.get().get(id).getStatus().name());
         assertNotNull(afterPush);
+        assertNotNull("change detail shows the applied alert",
+                afterPush.getFirstByXPath("//div[contains(@class, 'script-sync-alert-applied')]"));
+        assertNotNull("change detail maps the STALE result",
+                wc.goTo("manage/script-sync/change/" + id + "/?result=STALE&message=outdated")
+                        .getFirstByXPath("//div[contains(@class, 'script-sync-alert-stale')]"));
+        assertNotNull("change detail maps the DISMISSED result",
+                wc.goTo("manage/script-sync/change/" + id + "/?result=DISMISSED&message=dropped")
+                        .getFirstByXPath("//div[contains(@class, 'script-sync-alert-dismissed')]"));
         assertNull("action buttons hidden for terminal changes",
                 wc.goTo("manage/script-sync/change/" + id + "/").getFirstByXPath("//form[@name='push']"));
 
@@ -242,11 +264,17 @@ public class SyncDashboardSetupUiTest {
 
     @Test
     public void nonAdminCannotGenerateCode() throws Exception {
-        useAdminOnlyMockStrategy();
+        r.jenkins.setCrumbIssuer(new DefaultCrumbIssuer(false));
+        useMockStrategyWithNonAdminRead();
         JenkinsRule.WebClient alice = userClient("alice");
-        WebResponse response = alice.getPage(webRequest("manage/script-sync/generateCode", HttpMethod.POST))
-                .getWebResponse();
+        WebRequest request = webRequest("manage/script-sync/generateCode", HttpMethod.POST);
+        addCrumb(alice, request);
+        WebResponse response = alice.getPage(request).getWebResponse();
         assertEquals(403, response.getStatusCode());
+        String content = response.getContentAsString();
+        // The 403 must come from the handler's Overall/Administer check, not the CrumbFilter.
+        assertTrue(content, content.contains("Overall/Administer"));
+        assertFalse(content.contains("No valid crumb"));
         assertNull("no enrollment code may be stored for a non-admin", PluginImpl.get().getEnrollmentCode());
     }
 
@@ -257,13 +285,19 @@ public class SyncDashboardSetupUiTest {
         assertEquals("ENROLLED", enrolled.getString("status"));
         String deviceId = enrolled.getString("deviceId");
 
-        useAdminOnlyMockStrategy();
+        r.jenkins.setCrumbIssuer(new DefaultCrumbIssuer(false));
+        useMockStrategyWithNonAdminRead();
         JenkinsRule.WebClient alice = userClient("alice");
         WebRequest request = webRequest("manage/script-sync/revokeDevice", HttpMethod.POST);
+        addCrumb(alice, request);
         request.setAdditionalHeader("Content-Type", "application/x-www-form-urlencoded");
         request.setRequestBody("deviceId=" + deviceId);
         WebResponse response = alice.getPage(request).getWebResponse();
         assertEquals(403, response.getStatusCode());
+        String content = response.getContentAsString();
+        // The 403 must come from the handler's Overall/Administer check, not the CrumbFilter.
+        assertTrue(content, content.contains("Overall/Administer"));
+        assertFalse(content.contains("No valid crumb"));
         assertFalse("device must stay active after a non-admin revoke attempt",
                 PluginImpl.get().findDevice(deviceId).isRevoked());
     }

@@ -263,6 +263,10 @@ public class SyncDashboard extends ManagementLink {
                 return "script-sync-alert-ok";
             case "APPLIED":
                 return "script-sync-alert-applied";
+            case "STALE":
+                return "script-sync-alert-stale";
+            case "DISMISSED":
+                return "script-sync-alert-dismissed";
             case "ERROR":
             case "NOT_FOUND":
             case "NOT_ACTIONABLE":
