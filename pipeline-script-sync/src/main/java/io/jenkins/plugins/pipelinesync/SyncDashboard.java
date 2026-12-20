@@ -264,6 +264,33 @@ public class SyncDashboard extends ManagementLink {
         return new ForwardToView(view, "index.jelly");
     }
 
+    /**
+     * POST /manage/script-sync/revokeDevice — revokes one device and redirects
+     * back to the dashboard with a result banner.
+     */
+    @POST
+    public void doRevokeDevice(StaplerRequest req, StaplerResponse rsp) throws IOException {
+        SyncService.checkAdminPermission();
+        String deviceId = req.getParameter("deviceId");
+        PluginImpl store = PluginImpl.get();
+        String lookupId = deviceId == null ? null : deviceId.trim();
+        SyncDevice before = store == null || lookupId == null || lookupId.isEmpty()
+                ? null : store.findDevice(lookupId);
+        JSONObject result = SyncAuthService.revoke(deviceId, SyncService.currentUserId());
+        if ("REVOKED".equals(result.optString("status"))) {
+            String name = before != null ? before.getName() : lookupId;
+            String prefix = result.optBoolean("alreadyRevoked", false)
+                    ? "Device was already revoked: " : "Device revoked: ";
+            redirect(rsp, req.getContextPath() + "/manage/" + URL + "/", "OK", prefix + name);
+            return;
+        }
+        String message = result.optString("message", "");
+        if (message.isEmpty()) {
+            message = "Failed to revoke device";
+        }
+        redirect(rsp, req.getContextPath() + "/manage/" + URL + "/", "ERROR", message);
+    }
+
     private static void redirect(StaplerResponse rsp, String baseUrl, String result, String message)
             throws IOException {
         String url = baseUrl + "?result=" + encode(result) + "&message=" + encode(message);

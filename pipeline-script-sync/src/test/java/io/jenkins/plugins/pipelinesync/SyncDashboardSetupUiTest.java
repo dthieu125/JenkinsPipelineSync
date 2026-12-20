@@ -132,4 +132,71 @@ public class SyncDashboardSetupUiTest {
         assertNotNull("active device has a revoke form", refreshed.getFirstByXPath("//form[starts-with(@name, 'revoke-')]"));
         assertNull(refreshed.getFirstByXPath("//*[contains(., 'No devices enrolled yet')]"));
     }
+
+    @Test
+    public void revokeButtonRevokesDevice() throws Exception {
+        String code = SyncAuthService.createEnrollmentCode("admin").getString("code");
+        JSONObject enrolled = SyncAuthService.enroll(code, "WORKSTATION-01", "127.0.0.1");
+        String deviceId = enrolled.getString("deviceId");
+        String token = enrolled.getString("token");
+
+        JenkinsRule.WebClient admin = adminClient();
+        HtmlPage dashboard = admin.goTo("manage/script-sync/");
+        HtmlForm revokeForm = dashboard.getFormByName("revoke-" + deviceId);
+        assertNotNull(revokeForm);
+        HtmlElement button = revokeForm.getFirstByXPath(".//button[@type='submit']");
+        assertNotNull(button);
+        HtmlPage after = button.click();
+        assertEquals(200, after.getWebResponse().getStatusCode());
+
+        SyncDevice device = PluginImpl.get().findDevice(deviceId);
+        assertTrue(device.isRevoked());
+        assertEquals("admin", device.getRevokedBy());
+        assertTrue(device.getRevokedAt() > 0);
+
+        // Redirected back to the dashboard with the success alert; no revoke form remains.
+        assertNotNull(after.getFirstByXPath("//*[contains(@class, 'script-sync-alert-ok')]"));
+        assertNull("revoke form must be gone",
+                after.getFirstByXPath("//form[@name='revoke-" + deviceId + "']"));
+        assertNotNull(after.getFirstByXPath("//span[normalize-space(.)='REVOKED']"));
+
+        // The revoked token is rejected on the next API call.
+        JenkinsRule.WebClient anon = r.createWebClient();
+        anon.setThrowExceptionOnFailingStatusCode(false);
+        WebRequest request = new WebRequest(new URL(r.getURL(), "script-sync-api/jobs"), HttpMethod.GET);
+        request.setAdditionalHeader("X-Script-Sync-Token", token);
+        WebResponse response = anon.getPage(request).getWebResponse();
+        assertEquals(401, response.getStatusCode());
+        assertEquals("UNAUTHORIZED", JSONObject.fromObject(response.getContentAsString()).getString("status"));
+    }
+
+    @Test
+    public void existingDashboardBehaviorStillWorks() throws Exception {
+        createJob("demo-ui");
+        JSONObject report = SyncService.report("demo-ui", UPDATED, "C:/local/demo-ui.groovy", null, "tester");
+        String id = report.getString("id");
+
+        JenkinsRule.WebClient wc = adminClient();
+        HtmlPage pending = wc.goTo("manage/script-sync/?status=PENDING");
+        assertNotNull(pending.getFirstByXPath("//a[contains(@href, '/manage/script-sync/change/" + id + "/')]"));
+        assertNotNull(pending.getFormByName("prune"));
+        assertNotNull(pending.getFirstByXPath("//a[contains(@href, '?status=ALL')]"));
+
+        HtmlPage detail = wc.goTo("manage/script-sync/change/" + id + "/");
+        assertNotNull(detail.getFirstByXPath("//tr[contains(@class, 'diff-change')]"));
+        HtmlForm pushForm = detail.getFormByName("push");
+        assertNotNull(pushForm);
+        HtmlElement pushButton = pushForm.getFirstByXPath(".//button[@type='submit']");
+        HtmlPage afterPush = pushButton.click();
+        assertEquals("APPLIED", PluginImpl.get().get(id).getStatus().name());
+        assertNotNull(afterPush);
+        assertNull("action buttons hidden for terminal changes",
+                wc.goTo("manage/script-sync/change/" + id + "/").getFirstByXPath("//form[@name='push']"));
+
+        HtmlPage dashboardPage = wc.goTo("manage/script-sync/");
+        HtmlForm pruneForm = dashboardPage.getFormByName("prune");
+        HtmlElement pruneButton = pruneForm.getFirstByXPath(".//button[@type='submit']");
+        HtmlPage afterPrune = pruneButton.click();
+        assertNotNull(afterPrune);
+    }
 }
