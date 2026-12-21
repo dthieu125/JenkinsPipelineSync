@@ -124,6 +124,47 @@ public class SyncServiceIntegrationTest {
     }
 
     @Test
+    public void refreshRejectsScriptThatExceedsTotalStorageCap() throws Exception {
+        createJob("demo-refresh-limit");
+        JSONObject first = SyncService.report("demo-refresh-limit", UPDATED,
+                "demo-refresh-limit.groovy", null, "tester");
+        assertEquals("REPORTED", first.getString("status"));
+        String id = first.getString("id");
+        PendingChange change = PluginImpl.get().get(id);
+        long reportedAt = change.getReportedAt();
+        assertEquals(INITIAL, change.getOldScript());
+        assertEquals(UPDATED, change.getProposedScript());
+
+        // Test seam: make the cap just smaller than a full refresh would need,
+        // without allocating tens of megabytes of script text.
+        long originalLimit = SyncService.totalScriptLimit;
+        try {
+            // A refresh replaces both snapshots with the same combined size
+            // as the existing entry, so the net delta equals that size.
+            SyncService.totalScriptLimit = PluginImpl.get().totalScriptChars() - 1;
+            JSONObject tooLarge = SyncService.report("demo-refresh-limit", UPDATED,
+                    "demo-refresh-limit.groovy", null, "tester");
+            assertEquals("TOO_LARGE", tooLarge.getString("status"));
+        } finally {
+            SyncService.totalScriptLimit = originalLimit;
+        }
+
+        // The rejected refresh must not mutate the existing pending change.
+        PendingChange unchanged = PluginImpl.get().get(id);
+        assertEquals(INITIAL, unchanged.getOldScript());
+        assertEquals(UPDATED, unchanged.getProposedScript());
+        assertEquals(ChangeStatus.PENDING, unchanged.getStatus());
+        assertEquals(reportedAt, unchanged.getReportedAt());
+
+        // A refresh within the real cap still works after the limit is restored.
+        JSONObject refreshed = SyncService.report("demo-refresh-limit", UPDATED,
+                "demo-refresh-limit.groovy", null, "tester");
+        assertEquals("REPORTED", refreshed.getString("status"));
+        assertEquals(id, refreshed.getString("id"));
+        assertEquals(false, refreshed.getBoolean("created"));
+    }
+
+    @Test
     public void reReportRefreshesTimestampAndFlagsRebase() throws Exception {
         createJob("demo7");
         JSONObject first = SyncService.report("demo7", UPDATED, "demo7.groovy", null, "tester");

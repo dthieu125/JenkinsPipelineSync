@@ -41,6 +41,12 @@ public final class SyncService {
     public static final int MAX_REQUEST_BODY_BYTES = 2 * 1024 * 1024;
     /** Safety cap for all stored script snapshots (characters, roughly bytes for ASCII). */
     public static final long MAX_TOTAL_SCRIPT_CHARS = 64L * 1024 * 1024;
+
+    /**
+     * Package-visible seam used by tests to exercise the total-storage cap
+     * without allocating 64 MB of script text. Production never changes it.
+     */
+    static long totalScriptLimit = MAX_TOTAL_SCRIPT_CHARS;
     /** How long APPLIED/DISMISSED entries are kept for auditing. */
     public static final long TERMINAL_RETENTION_MS = 7L * 24 * 60 * 60 * 1000;
     /** Hard cap of tracked changes to keep the config XML small. */
@@ -310,6 +316,21 @@ public final class SyncService {
                     currentHash, proposedHash, current, proposedScript, reporterId,
                     truncate(note, MAX_NOTE_LENGTH));
         } else {
+            // Refresh mutates both stored script snapshots. Enforce the same
+            // total-storage cap as the create path before touching the entry,
+            // so an oversized refresh cannot exceed MAX_TOTAL_SCRIPT_CHARS.
+            long oldChars = 0L;
+            if (change.getOldScript() != null) {
+                oldChars += change.getOldScript().length();
+            }
+            if (change.getProposedScript() != null) {
+                oldChars += change.getProposedScript().length();
+            }
+            long addedChars = (long) current.length() + (long) proposedScript.length();
+            if (store.totalScriptChars() - oldChars + addedChars > totalScriptLimit) {
+                return result.element("status", "TOO_LARGE")
+                        .element("message", "stored script snapshots exceed the plugin storage limit");
+            }
             rebased = change.getStatus() == ChangeStatus.STALE;
             change.setLocalPath(truncate(localPath, MAX_LOCAL_PATH_LENGTH));
             change.setNote(truncate(note, MAX_NOTE_LENGTH));
