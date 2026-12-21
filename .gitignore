@@ -4,6 +4,9 @@ target/
 
 # Local configuration and secrets
 watcher/config.json
+watcher/config.json.state.json
+watcher/config.json.bak-*
+watcher/*.token.bak-*
 .env
 *.secret
 *.token
