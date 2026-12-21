@@ -39,7 +39,7 @@ README.md                        # This guide (English)
 1. Download [`dist/pipeline-script-sync-2.0.0.hpi`](dist/pipeline-script-sync-2.0.0.hpi).
 2. In Jenkins: **Manage Jenkins → Plugins → Advanced settings → Deploy Plugin** (or **Upload Plugin**), choose `pipeline-script-sync-2.0.0.hpi`, and restart Jenkins if asked.
 3. Legacy installations can still install `dist/pipeline-script-sync-1.0.0.hpi`; 2.0.0 keeps admin Basic auth and existing endpoint contracts compatible.
-3. Requirements:
+4. Requirements:
    - Jenkins **≥ 2.479.3**
    - The plugin depends on `workflow-job`, `workflow-cps`, and their Jenkins plugin dependencies. Jenkins normally resolves/installs them automatically from the Update Center when needed.
 
@@ -134,7 +134,7 @@ The wizard validates the inputs, posts `{code, deviceName}` to `/script-sync-api
 }
 ```
 
-`TokenFile` is written as a path relative to the config file, so the config and token can move together; an absolute path is also accepted. If a config already exists, the wizard asks `The config file exists. Replace it? A backup will be saved beside it [y/N]` before enrolling; answering anything other than `y` or `yes` exits without creating a device. Existing `JobMap`, `DebounceMs`, and `RescanSec` values are copied; legacy `UserId` and `ApiTokenEnv` fields are not. A non-local plain-HTTP URL prints a warning because the token travels in a header. Use HTTPS in production.
+`TokenFile` is written as a path relative to the config file, so the config and token can move together; an absolute path is also accepted. If a config already exists, the wizard asks `The config file exists. Replace it? A backup will be saved beside it [y/N]` before enrolling; answering anything other than `y` or `yes` exits without creating a device. Existing `JobMap` is copied, and `DebounceMs`/`RescanSec` are copied only when they are valid integers in the allowed ranges; legacy `UserId` and `ApiTokenEnv` fields are not. A non-local plain-HTTP URL prints a warning because the token travels in a header. Use HTTPS in production.
 
 ### 2.3 Config fields
 
@@ -152,7 +152,7 @@ The wizard validates the inputs, posts `{code, deviceName}` to `/script-sync-api
 ### 2.4 Token file and DPAPI notes
 
 - The token file contains DPAPI-encrypted ciphertext, not `pss_...` plaintext. It is bound to the current Windows user on this machine and is **not portable**. Copying it to another user or machine produces a clear `cannot be decrypted` error; run `setup.ps1` again on that machine.
-- Keep the token file out of shared and cloud-synced folders. Do not copy or commit it (`.gitignore` covers `*.token` and `.bak-*` files).
+- Keep the token file out of shared and cloud-synced folders. Do not copy or commit it: `.gitignore` ignores `*.token` files and, for the default `watcher/config.json`, its state file and timestamped config/token backups. Custom `-Config` paths and their backups are not covered automatically.
 - Optional hardening: restrict NTFS access with `icacls` (adjust the path to your config folder):
 
   ```powershell

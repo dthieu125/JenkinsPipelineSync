@@ -105,7 +105,7 @@ Wizard kiểm tra dữ liệu, gửi `{code, deviceName}` tới `/script-sync-ap
 }
 ```
 
-`TokenFile` được ghi dưới dạng đường dẫn tương đối so với file config để có thể di chuyển config và token cùng nhau; đường dẫn tuyệt đối cũng được chấp nhận. Nếu config đã tồn tại, wizard hỏi `The config file exists. Replace it? A backup will be saved beside it [y/N]` trước khi enroll; trả lời khác `y`/`yes` sẽ thoát mà không tạo device. `JobMap`, `DebounceMs`, `RescanSec` cũ được giữ lại; `UserId`/`ApiTokenEnv` legacy không được copy.
+`TokenFile` được ghi dưới dạng đường dẫn tương đối so với file config để có thể di chuyển config và token cùng nhau; đường dẫn tuyệt đối cũng được chấp nhận. Nếu config đã tồn tại, wizard hỏi `The config file exists. Replace it? A backup will be saved beside it [y/N]` trước khi enroll; trả lời khác `y`/`yes` sẽ thoát mà không tạo device. `JobMap` cũ được giữ lại; `DebounceMs`/`RescanSec` chỉ được copy khi là số nguyên hợp lệ trong phạm vi cho phép; `UserId`/`ApiTokenEnv` legacy không được copy.
 
 URL `http://` tới máy không phải localhost sẽ in cảnh báo vì token đi trong header không mã hoá. Production nên dùng HTTPS.
 
@@ -125,7 +125,7 @@ URL `http://` tới máy không phải localhost sẽ in cảnh báo vì token �
 ### 3.4 Token file và DPAPI
 
 - Token file chứa ciphertext DPAPI, không phải chuỗi `pss_...`. File gắn với user Windows và máy hiện tại, **không portable**. Copy sang user/máy khác sẽ lỗi rõ ràng `cannot be decrypted`; hãy chạy lại `setup.ps1` trên máy đó.
-- Không để token file trong thư mục chia sẻ/cloud sync. Không copy hay commit (`.gitignore` đã bỏ qua `*.token` và file `.bak-*`).
+- Không để token file trong thư mục chia sẻ/cloud sync. Không copy hay commit: `.gitignore` bỏ qua file `*.token` và, với config mặc định `watcher/config.json`, file state cùng các backup config/token có timestamp. Đường dẫn config tuỳ biến qua `-Config` và các backup của chúng không được bỏ qua tự động.
 - Tuỳ chọn siết quyền NTFS bằng `icacls` (chỉnh đường dẫn theo thực tế):
 
   ```powershell
