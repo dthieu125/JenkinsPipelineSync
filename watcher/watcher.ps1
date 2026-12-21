@@ -39,6 +39,17 @@ $ErrorActionPreference = 'Stop'
 $watcherVersion = '2.0.0'
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
+function Test-LoopbackHost {
+    param([string]$HostName)
+    $h = ([string]$HostName).Trim('[', ']')
+    if ($h -eq 'localhost') { return $true }
+    $ip = $null
+    if ([Net.IPAddress]::TryParse($h, [ref]$ip)) {
+        return [Net.IPAddress]::IsLoopback($ip)
+    }
+    return $false
+}
+
 if (-not (Test-Path -LiteralPath $Config)) {
     throw "Config file not found: $Config"
 }
@@ -55,9 +66,13 @@ try {
         throw 'invalid URL'
     }
 } catch {
-    throw "JenkinsUrl is not a valid http/https URL: $jenkinsUrl"
+    # Do not echo the URL here: it may contain userinfo credentials.
+    throw 'JenkinsUrl is not a valid absolute http/https URL. Check the JenkinsUrl setting in the config file.'
 }
-$isLocalHost = $parsedUrl.Host -eq 'localhost' -or $parsedUrl.Host -eq '127.0.0.1' -or $parsedUrl.Host -eq '::1'
+if ($parsedUrl.UserInfo -or $parsedUrl.Query -or $parsedUrl.Fragment) {
+    throw 'JenkinsUrl must not contain credentials (userinfo), a query string, or a fragment. Remove them; the watcher authenticates with TokenFile or ApiTokenEnv instead.'
+}
+$isLocalHost = Test-LoopbackHost $parsedUrl.Host
 if ($parsedUrl.Scheme -eq 'http' -and -not $isLocalHost) {
     Write-Host '[warn] JenkinsUrl uses plain HTTP; credentials are sent unencrypted. Use HTTPS for non-local Jenkins.'
 }
@@ -66,10 +81,58 @@ if (-not (Test-Path -LiteralPath $watchFolder -PathType Container)) {
     throw "WatchFolder does not exist or is not a folder: $watchFolder"
 }
 $watchFolder = (Resolve-Path -LiteralPath $watchFolder).Path
-$debounceMs = if ($cfg.DebounceMs) { [int]$cfg.DebounceMs } else { 2000 }
-$rescanSec = if ($cfg.RescanSec) { [int]$cfg.RescanSec } else { 30 }
+$debounceMs = 2000
+$debounceProp = $cfg.PSObject.Properties['DebounceMs']
+if ($null -ne $debounceProp -and $null -ne $debounceProp.Value) {
+    try {
+        $debounceValue = [int]$debounceProp.Value
+        if ([double]$debounceProp.Value -ne $debounceValue) { throw 'not an integer' }
+    } catch {
+        throw 'Config field DebounceMs must be an integer number of milliseconds. Fix or remove it in the config file.'
+    }
+    if ($debounceValue -lt 1 -or $debounceValue -gt 600000) {
+        throw "Config field DebounceMs must be between 1 and 600000 (got $debounceValue). Fix or remove it in the config file."
+    }
+    $debounceMs = $debounceValue
+}
+$rescanSec = 30
+$rescanProp = $cfg.PSObject.Properties['RescanSec']
+if ($null -ne $rescanProp -and $null -ne $rescanProp.Value) {
+    try {
+        $rescanValue = [int]$rescanProp.Value
+        if ([double]$rescanProp.Value -ne $rescanValue) { throw 'not an integer' }
+    } catch {
+        throw 'Config field RescanSec must be an integer number of seconds. Fix or remove it in the config file.'
+    }
+    if ($rescanValue -lt 1 -or $rescanValue -gt 86400) {
+        throw "Config field RescanSec must be between 1 and 86400 (got $rescanValue). Fix or remove it in the config file."
+    }
+    $rescanSec = $rescanValue
+}
 $configDir = Split-Path -Parent $configPath
 $stateFile = Join-Path $configDir ((Split-Path -Leaf $configPath) + '.state.json')
+
+# Single-instance guard: a named mutex keyed by the resolved state-file path
+# (hashed, because mutex names cannot contain path separators/colons).
+$stateHash = $null
+$stateHashBytes = [Text.Encoding]::UTF8.GetBytes($stateFile.ToLowerInvariant())
+$stateSha = [System.Security.Cryptography.SHA256]::Create()
+try {
+    $stateHash = ([BitConverter]::ToString($stateSha.ComputeHash($stateHashBytes))).Replace('-', '').Substring(0, 32)
+} finally {
+    $stateSha.Dispose()
+    [Array]::Clear($stateHashBytes, 0, $stateHashBytes.Length)
+}
+$stateMutex = New-Object System.Threading.Mutex($false, ('Local\PipelineScriptSync-' + $stateHash))
+$script:stateMutexTaken = $false
+try {
+    $script:stateMutexTaken = $stateMutex.WaitOne(0)
+} catch [System.Threading.AbandonedMutexException] {
+    $script:stateMutexTaken = $true
+}
+if (-not $script:stateMutexTaken) {
+    throw "Another Pipeline Script Sync watcher instance is already using state file '$stateFile'. Stop the other instance first."
+}
 
 $authMode = $null
 $tokenFile = $null
@@ -83,6 +146,7 @@ if ($cfg.TokenFile) {
     if (-not (Test-Path -LiteralPath $tokenFile)) {
         throw "Token file not found: $tokenFile. Run setup.ps1 to enroll this machine."
     }
+    $secureToken = $null
     try {
         $cipherText = (Get-Content -LiteralPath $tokenFile -Raw).Trim()
         $secureToken = ConvertTo-SecureString -String $cipherText
@@ -94,6 +158,10 @@ if ($cfg.TokenFile) {
         }
     } catch {
         throw 'The token file cannot be decrypted by this Windows user or on this machine. Run setup.ps1 again to enroll this machine.'
+    } finally {
+        # The plain token string is kept for the process lifetime (needed for
+        # every API call); the SecureString copy is no longer needed.
+        if ($null -ne $secureToken) { $secureToken.Dispose() }
     }
     if (-not $token) {
         throw "Token file is empty: $tokenFile. Run setup.ps1 to enroll this machine."
@@ -123,12 +191,15 @@ $global:fileStates = @{}
 $global:pendingFiles = [hashtable]::Synchronized(@{})
 $global:watcherSignals = [hashtable]::Synchronized(@{ overflow = $false })
 $global:tempFiles = New-Object System.Collections.ArrayList
-$global:startupFiles = New-Object 'System.Collections.Generic.HashSet[string]'
+$global:startupFiles = New-Object 'System.Collections.Generic.HashSet[string]' -ArgumentList ([StringComparer]::OrdinalIgnoreCase)
+$global:startupFileHashes = @{}
 $global:loggedMessages = @{}
 $global:authHintShown = $false
-$global:reparseWarningShown = $false
+$global:stateSaveFailed = $false
+$global:conflictAttempts = @{}
 $script:lastApiStatus = 0
-$script:lastApiError = ''
+$script:lastApiErrorSignature = ''
+$script:lastApiErrorLoggedAt = [DateTime]::MinValue
 $tempDir = Join-Path ([IO.Path]::GetTempPath()) 'pipeline-script-sync'
 
 function Invoke-JenkinsApi {
@@ -144,7 +215,7 @@ function Invoke-JenkinsApi {
         if ($qs) { $url = "$url`?$qs" }
     }
     $script:lastApiStatus = 0
-    $script:lastApiError = ''
+    $bodyBytes = $null
     try {
         if ($JsonBody) {
             $bodyBytes = [Text.Encoding]::UTF8.GetBytes($JsonBody)
@@ -153,7 +224,10 @@ function Invoke-JenkinsApi {
         } else {
             $result = Invoke-RestMethod -Uri $url -Method $Method -Headers $script:authHeaders -TimeoutSec 30
         }
-        $global:apiFailCount = 0
+        # Do not reset apiFailCount here: a single mid-scan success would hide
+        # failures from other files. The rescan loop resets it after a scan
+        # with zero failures and bases backoff on per-scan failure deltas.
+        $script:lastApiErrorSignature = ''
         return $result
     } catch {
         $global:apiFailCount = [int]$global:apiFailCount + 1
@@ -173,13 +247,26 @@ function Invoke-JenkinsApi {
         if (-not $detail) {
             $detail = $_.Exception.Message
         }
-        $script:lastApiError = [string]$detail
-        Write-Host ("[error] {0} {1} failed (HTTP {2}): {3}" -f $Method, $Path, $statusCode, $detail)
+        # Throttle identical repeated errors (common while Jenkins is down
+        # and many files fail the same way); a changed signature or a
+        # success in between logs again immediately.
+        $signature = "{0} {1} HTTP {2}: {3}" -f $Method, $Path, $statusCode, $detail
+        $nowError = Get-Date
+        if ($signature -ne $script:lastApiErrorSignature -or ($nowError - $script:lastApiErrorLoggedAt).TotalSeconds -ge 60) {
+            $script:lastApiErrorSignature = $signature
+            $script:lastApiErrorLoggedAt = $nowError
+            Write-Host ("[error] {0} {1} failed (HTTP {2}): {3}" -f $Method, $Path, $statusCode, $detail)
+        }
         if ($authMode -eq 'device token' -and ($statusCode -eq 401 -or $statusCode -eq 403) -and -not $global:authHintShown) {
             $global:authHintShown = $true
             Write-Host '[auth] device token rejected (revoked or invalid). Re-run setup.ps1 with a new enrollment code, then restart the watcher.'
         }
         return $null
+    } finally {
+        if ($null -ne $bodyBytes) {
+            [Array]::Clear($bodyBytes, 0, $bodyBytes.Length)
+            $bodyBytes = $null
+        }
     }
 }
 
@@ -219,7 +306,25 @@ function Get-MappingForFile {
         $null = $candidates.Add($withoutExtLower)
         foreach ($candidate in $candidates) {
             if ($entries.ContainsKey($candidate)) {
-                $value = (($entries[$candidate] -replace '\\', '/').Trim()).TrimStart('/')
+                $value = ((([string]$entries[$candidate]) -replace '\\', '/').Trim()).TrimStart('/').TrimEnd('/')
+                if ($value) {
+                    return @{ jobName = $value; mapped = $true }
+                }
+            }
+        }
+        # Legacy fallback (last resort): old 1.x configs mapped by flat file
+        # name only ("deploy.groovy": "folder/deploy"). A nested file with no
+        # relative-path key still honours such a flat key, after all
+        # relative-path candidates above missed.
+        $baseName = $normalized.Split('/')[-1]
+        $baseLower = $baseName.ToLowerInvariant()
+        $baseWithoutLower = $baseLower
+        if ($baseLower.EndsWith('.groovy', [StringComparison]::OrdinalIgnoreCase)) {
+            $baseWithoutLower = $baseLower.Substring(0, $baseLower.Length - 7)
+        }
+        foreach ($candidate in @($baseLower, $baseWithoutLower)) {
+            if ($entries.ContainsKey($candidate)) {
+                $value = ((([string]$entries[$candidate]) -replace '\\', '/').Trim()).TrimStart('/').TrimEnd('/')
                 if ($value) {
                     return @{ jobName = $value; mapped = $true }
                 }
@@ -238,17 +343,19 @@ function Get-GroovyFiles {
         $dir = [string]$pending.Pop()
         $children = @()
         try {
-            $children = @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue)
+            $children = @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop)
         } catch {
+            Write-Once -Key ("walker-access|" + $dir) `
+                -Message "[warn] cannot read folder '$dir': $($_.Exception.Message) Skipping it; files under it will not be synced until it is readable again."
             continue
         }
         foreach ($child in $children) {
+            # Reparse points (junctions/symlinks) are never followed: they
+            # could escape WatchFolder or create cycles. Warn once per path.
             $isReparse = ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0
             if ($isReparse) {
-                if (-not $global:reparseWarningShown) {
-                    $global:reparseWarningShown = $true
-                    Write-Host "[warn] skipping reparse point '$($child.FullName)' (junction or symbolic link)."
-                }
+                Write-Once -Key ("reparse|" + $child.FullName) `
+                    -Message "[warn] skipping reparse point '$($child.FullName)' (junction or symbolic link)."
                 continue
             }
             if ($child.PSIsContainer) {
@@ -329,6 +436,7 @@ function Get-FileState {
             dismissedHash      = $null
             conflictLocalHash  = $null
             conflictRemoteHash = $null
+            suppressedReportHash = $null
         }
     }
     return $global:fileStates[$Key]
@@ -340,17 +448,21 @@ function Load-State {
     }
     try {
         $loaded = Get-Content -LiteralPath $stateFile -Raw | ConvertFrom-Json
-        if ($loaded -and $loaded.files) {
-            foreach ($prop in $loaded.files.PSObject.Properties) {
-                $state = Get-FileState $prop.Name
-                foreach ($field in @('known', 'pendingProposedHash', 'pendingId', 'pendingBaseHash',
-                        'dismissedHash', 'conflictLocalHash', 'conflictRemoteHash')) {
-                    $value = $prop.Value.PSObject.Properties[$field]
-                    if ($value -and $value.Value) {
-                        $state[$field] = [string]$value.Value
-                    } else {
-                        $state[$field] = $null
-                    }
+        if ($null -eq $loaded -or $loaded -isnot [PSCustomObject]) { return }
+        $filesProp = $loaded.PSObject.Properties['files']
+        if ($null -eq $filesProp -or $null -eq $filesProp.Value -or $filesProp.Value -isnot [PSCustomObject]) {
+            return
+        }
+        foreach ($prop in $filesProp.Value.PSObject.Properties) {
+            if ($null -eq $prop.Value -or $prop.Value -isnot [PSCustomObject]) { continue }
+            $state = Get-FileState $prop.Name
+            foreach ($field in @('known', 'pendingProposedHash', 'pendingId', 'pendingBaseHash',
+                    'dismissedHash', 'conflictLocalHash', 'conflictRemoteHash', 'suppressedReportHash')) {
+                $value = $prop.Value.PSObject.Properties[$field]
+                if ($null -ne $value -and $null -ne $value.Value -and [string]$value.Value -ne '') {
+                    $state[$field] = [string]$value.Value
+                } else {
+                    $state[$field] = $null
                 }
             }
         }
@@ -360,13 +472,50 @@ function Load-State {
 }
 
 function Save-State {
-    try {
-        $payload = @{ version = $watcherVersion; files = $global:fileStates }
-        $json = $payload | ConvertTo-Json -Depth 6
-        [IO.File]::WriteAllText($stateFile, $json, $utf8NoBom)
-    } catch {
-        Write-Host "[warn] Could not save watcher state to $stateFile : $($_.Exception.Message)"
+    # Atomic write: serialize to a temp file in the same directory, then
+    # replace/move it over the state file so a crash or power loss can never
+    # leave corrupted JSON behind. Retries briefly (transient locks, e.g.
+    # antivirus scanning the temp file), then throws: callers treat a failed
+    # save as a hard stop instead of continuing with unsaved state.
+    $payload = @{ version = $watcherVersion; files = $global:fileStates }
+    $json = $payload | ConvertTo-Json -Depth 6
+    $lastError = $null
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        $tmpStateFile = "$stateFile.tmp.$PID." + [Guid]::NewGuid().ToString('N')
+        $backupStateFile = $tmpStateFile + '.bak'
+        try {
+            [IO.File]::WriteAllText($tmpStateFile, $json, $utf8NoBom)
+            if (Test-Path -LiteralPath $stateFile -PathType Leaf) {
+                # File.Replace is atomic; an explicit backup path is required
+                # because an empty/null backup path is rejected by .NET.
+                [IO.File]::Replace($tmpStateFile, $stateFile, $backupStateFile)
+            } else {
+                [IO.File]::Move($tmpStateFile, $stateFile)
+            }
+            $global:stateSaveFailed = $false
+            return
+        } catch {
+            $lastError = $_
+            foreach ($leftover in @($tmpStateFile, $backupStateFile)) {
+                try {
+                    if (Test-Path -LiteralPath $leftover -PathType Leaf) {
+                        Remove-Item -LiteralPath $leftover -Force -ErrorAction SilentlyContinue
+                    }
+                } catch {
+                }
+            }
+            if ($attempt -lt 3) { Start-Sleep -Milliseconds 200 }
+        } finally {
+            try {
+                if (Test-Path -LiteralPath $backupStateFile -PathType Leaf) {
+                    Remove-Item -LiteralPath $backupStateFile -Force -ErrorAction SilentlyContinue
+                }
+            } catch {
+            }
+        }
     }
+    $global:stateSaveFailed = $true
+    throw "Failed to save watcher state to $stateFile after retries: $($lastError.Exception.Message)"
 }
 
 function Remove-OldTempFiles {
@@ -380,25 +529,46 @@ function Remove-OldTempFiles {
 }
 
 function Show-VsCodeDiff {
+    # Returns $true only when the diff was actually launched. Never throws:
+    # on any failure the remote copy path is logged so the user can still
+    # resolve the conflict manually. Callers must not record the conflict
+    # as shown when this returns $false.
     param([string]$LocalPath, [string]$RemoteScript, [string]$JobName)
-    if (-not (Test-Path -LiteralPath $tempDir)) {
-        New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
-    }
-    $safeName = ($JobName -replace '[^A-Za-z0-9._-]', '_')
-    if ($safeName.Length -gt 60) {
-        $safeName = $safeName.Substring(0, 60)
-    }
-    $tmp = Join-Path $tempDir ("$safeName.remote." + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.groovy')
-    [IO.File]::WriteAllText($tmp, $RemoteScript, $utf8NoBom)
-    $null = $global:tempFiles.Add($tmp)
-    $codeCmd = Get-Command code -ErrorAction SilentlyContinue
-    if ($codeCmd) {
-        # Quote paths explicitly so spaces in WatchFolder/temp paths survive
-        # Windows PowerShell 5.1 argument joining.
-        $diffArgs = "--diff `"$tmp`" `"$LocalPath`""
-        Start-Process -FilePath $codeCmd.Source -ArgumentList $diffArgs
-    } else {
-        Write-Host "[info] VS Code CLI not found; remote script saved to $tmp"
+    $tmp = $null
+    try {
+        if (-not (Test-Path -LiteralPath $tempDir)) {
+            New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
+        }
+        $safeName = ($JobName -replace '[^A-Za-z0-9._-]', '_')
+        if ($safeName.Length -gt 60) {
+            $safeName = $safeName.Substring(0, 60)
+        }
+        $tmp = Join-Path $tempDir ("$safeName.remote." + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.groovy')
+        [IO.File]::WriteAllText($tmp, $RemoteScript, $utf8NoBom)
+        $null = $global:tempFiles.Add($tmp)
+        $codeCmd = Get-Command code -ErrorAction SilentlyContinue
+        if ($codeCmd) {
+            # Quote paths explicitly so spaces in WatchFolder/temp paths survive
+            # Windows PowerShell 5.1 argument joining.
+            $diffArgs = "--diff `"$tmp`" `"$LocalPath`""
+            try {
+                Start-Process -FilePath $codeCmd.Source -ArgumentList $diffArgs -ErrorAction Stop
+                return $true
+            } catch {
+                Write-Host "[warn] Failed to launch VS Code diff: $($_.Exception.Message)"
+                Write-Host "[warn] Remote script saved to $tmp ; compare it with '$LocalPath' manually."
+                return $false
+            }
+        } else {
+            Write-Host "[info] VS Code CLI not found; remote script saved to $tmp"
+            return $false
+        }
+    } catch {
+        Write-Host "[warn] Failed to prepare VS Code diff: $($_.Exception.Message)"
+        if ($tmp) {
+            Write-Host "[warn] Remote script temp file: $tmp"
+        }
+        return $false
     }
 }
 
@@ -418,17 +588,51 @@ function Open-Conflict {
     if (-not $pull) {
         return
     }
+    # Record the conflict only after the diff was actually launched. On a
+    # failed launch the pair stays unrecorded, so a later rescan retries it
+    # instead of suppressing the conflict forever; retries are throttled to
+    # once per 10 minutes per pair so a missing VS Code does not spam or
+    # accumulate temp files every rescan.
+    $attemptKey = $FilePath + '|' + $LocalHash + '|' + $RemoteHash
+    $lastAttempt = [DateTime]::MinValue
+    if ($global:conflictAttempts.ContainsKey($attemptKey)) {
+        $lastAttempt = [DateTime]$global:conflictAttempts[$attemptKey]
+    }
+    if (((Get-Date) - $lastAttempt).TotalMinutes -lt 10) {
+        return
+    }
+    $global:conflictAttempts[$attemptKey] = Get-Date
+    $opened = Show-VsCodeDiff -LocalPath $FilePath -RemoteScript ([string]$pull.script) -JobName $JobName
+    if (-not $opened) {
+        Write-Once -Key ("conflict-launch|" + $FilePath + "|" + $LocalHash + "|" + $RemoteHash) `
+            -Message "[conflict] both sides changed for '$DisplayPath' (job '$JobName'); the diff could not be opened yet, will retry on rescan."
+        return
+    }
+    Write-Host "[conflict] both sides changed for '$DisplayPath' (job '$JobName'); opened VS Code diff (once per revision pair)."
     $State.conflictLocalHash = $LocalHash
     $State.conflictRemoteHash = $RemoteHash
     Save-State
-    Write-Host "[conflict] both sides changed for '$DisplayPath' (job '$JobName'); opening VS Code diff (once per revision pair)."
-    Show-VsCodeDiff -LocalPath $FilePath -RemoteScript ([string]$pull.script) -JobName $JobName
 }
 
 function Pull-RemoteChange {
     param([string]$DisplayPath, [string]$FilePath, [string]$JobName, $State)
     $pull = Invoke-JenkinsApi -Method Get -Path 'script-sync-api/pull' -Query @{ job = $JobName }
     if (-not $pull) {
+        return
+    }
+    # TOCTOU guard: re-read the local file right before overwriting it. If it
+    # no longer matches the known base hash (a concurrent edit landed while
+    # the pull was in flight), abort and let the next sync reconcile instead
+    # of silently discarding the edit.
+    $expectedBase = [string]$State.known
+    try {
+        $currentLocalHash = Get-ScriptHash (Read-TextFileWithRetry $FilePath)
+    } catch {
+        Write-Host "[warn] Could not re-read '$DisplayPath' before pull (file locked?): $($_.Exception.Message); skipping pull."
+        return
+    }
+    if ($expectedBase -and $currentLocalHash -ne $expectedBase) {
+        Write-Host "[pull] aborted for '$DisplayPath' (job '$JobName'): local file changed while pulling; the next sync will reconcile it."
         return
     }
     Write-Host "[pull] remote change for job '$JobName' -> updating local file '$DisplayPath'."
@@ -443,41 +647,18 @@ function Pull-RemoteChange {
     Save-State
 }
 
-function Report-LocalChange {
-    param([string]$DisplayPath, [string]$JobName, [string]$LocalScript, [string]$FilePath, [string]$LocalHash,
-        [string]$RemoteHash, $State)
-    Write-Host "[report] $DisplayPath -> job '$JobName'; reporting local change."
-    $body = @{
-        jobFullName = $JobName
-        script      = $LocalScript
-        localPath   = $FilePath
-        note        = 'reported by watcher'
-    } | ConvertTo-Json -Depth 3
-    $res = Invoke-JenkinsApi -Method Post -Path 'script-sync-api/report' -JsonBody $body
-    if (-not $res) {
+function Send-Report {
+    # Shared report handling for first contact and later local edits. Every
+    # API status is handled: JOB_NOT_FOUND/UNSUPPORTED are remembered per
+    # local hash so the watcher does not repost the same report forever.
+    param([string]$DisplayPath, [string]$JobName, [string]$LocalScript, [string]$FilePath,
+        [string]$LocalHash, [string]$RemoteHash, $State, [string]$Context)
+    if ($State.suppressedReportHash -and $State.suppressedReportHash -eq $LocalHash) {
         return
     }
-    Write-Host ("  -> {0} (id={1})" -f $res.status, $res.id)
-    if ($res.status -eq 'REPORTED') {
-        # Keep the Jenkins base hash as "known" and track the pending proposal
-        # separately so a rescan does not pull the old script over local edits.
-        $State.known = $RemoteHash
-        $State.pendingProposedHash = $LocalHash
-        $State.pendingId = [string]$res.id
-        $State.pendingBaseHash = $RemoteHash
-        $State.dismissedHash = $null
-        Save-State
-    } elseif ($res.status -eq 'UNCHANGED') {
-        $State.known = $LocalHash
-        Clear-PendingFields $State
-        $State.dismissedHash = $null
-        Save-State
+    if ($Context -eq 'local') {
+        Write-Host "[report] $DisplayPath -> job '$JobName'; reporting local change."
     }
-}
-
-function Report-FirstContact {
-    param([string]$DisplayPath, [string]$JobName, [string]$LocalScript, [string]$FilePath,
-        [string]$LocalHash, [string]$RemoteHash, $State)
     $body = @{
         jobFullName = $JobName
         script      = $LocalScript
@@ -488,39 +669,61 @@ function Report-FirstContact {
     if (-not $res) {
         $code = [int]$script:lastApiStatus
         if ($code -ne 401 -and $code -ne 403) {
-            Write-Once -Key ("error|" + $FilePath + "|firstreport|" + $code) `
-                -Message "[error] initial report for '$DisplayPath' -> job '$JobName' failed (HTTP $code); will retry on rescan."
+            Write-Once -Key ("error|" + $FilePath + "|" + $Context + "|" + $code) `
+                -Message "[error] $Context report for '$DisplayPath' -> job '$JobName' failed (HTTP $code); will retry on rescan."
         }
         return
     }
     $status = [string]$res.status
     if ($status -eq 'REPORTED') {
+        # Keep the Jenkins base hash as "known" and track the pending proposal
+        # separately so a rescan does not pull the old script over local edits.
         $State.known = $RemoteHash
         $State.pendingProposedHash = $LocalHash
         $State.pendingId = [string]$res.id
         $State.pendingBaseHash = $RemoteHash
         $State.dismissedHash = $null
+        $State.suppressedReportHash = $null
         Save-State
-        Write-Host "[report] initial difference for '$DisplayPath' -> job '$JobName'; waiting for review."
+        Write-Host "[report] '$DisplayPath' -> job '$JobName'; waiting for review (id=$($res.id))."
     } elseif ($status -eq 'UNCHANGED') {
         $State.known = $LocalHash
         Clear-PendingFields $State
         $State.dismissedHash = $null
+        $State.suppressedReportHash = $null
         Save-State
         Write-Once -Key ("seed|" + $FilePath) `
             -Message "[seed] '$DisplayPath' matches job '$JobName'; no action."
     } elseif ($status -eq 'JOB_NOT_FOUND') {
+        $State.suppressedReportHash = $LocalHash
+        Save-State
         Write-Once -Key ("skip|" + $FilePath + "|missing") `
             -Message "[skip] job '$JobName' does not exist on Jenkins; not creating it."
     } elseif ($status -eq 'UNSUPPORTED') {
+        $State.suppressedReportHash = $LocalHash
+        Save-State
         Write-Once -Key ("skip|" + $FilePath + "|noninline") `
             -Message "[skip] job '$JobName' is not inline"
     } elseif ($status -eq 'UNAUTHORIZED' -or $status -eq 'FORBIDDEN') {
         # Invoke-JenkinsApi already logged the one-time auth hint.
     } else {
-        Write-Once -Key ("error|" + $FilePath + "|firstreport|" + $status) `
-            -Message "[error] initial report for '$DisplayPath' -> job '$JobName' failed: $status; will retry on rescan."
+        Write-Once -Key ("error|" + $FilePath + "|" + $Context + "|" + $status) `
+            -Message "[error] $Context report for '$DisplayPath' -> job '$JobName' failed: $status; will retry on rescan."
     }
+}
+
+function Report-LocalChange {
+    param([string]$DisplayPath, [string]$JobName, [string]$LocalScript, [string]$FilePath, [string]$LocalHash,
+        [string]$RemoteHash, $State)
+    Send-Report -DisplayPath $DisplayPath -JobName $JobName -LocalScript $LocalScript -FilePath $FilePath `
+        -LocalHash $LocalHash -RemoteHash $RemoteHash -State $State -Context 'local'
+}
+
+function Report-FirstContact {
+    param([string]$DisplayPath, [string]$JobName, [string]$LocalScript, [string]$FilePath,
+        [string]$LocalHash, [string]$RemoteHash, $State)
+    Send-Report -DisplayPath $DisplayPath -JobName $JobName -LocalScript $LocalScript -FilePath $FilePath `
+        -LocalHash $LocalHash -RemoteHash $RemoteHash -State $State -Context 'initial'
 }
 
 function Sync-OneFile {
@@ -542,6 +745,9 @@ function Sync-OneFile {
     if (-not (Test-Path -LiteralPath $fullPath)) {
         Write-Host "[deleted] local file '$relativePath' no longer exists; dropping saved state."
         $null = $global:startupFiles.Remove($stateKey)
+        if ($global:startupFileHashes.ContainsKey($stateKey)) {
+            $global:startupFileHashes.Remove($stateKey)
+        }
         if ($global:fileStates.ContainsKey($stateKey)) {
             $global:fileStates.Remove($stateKey)
             Save-State
@@ -589,11 +795,12 @@ function Sync-OneFile {
         $firstMatch = (-not $state.known)
         $changed = $false
         if ($state.known -ne $localHash) { $state.known = $localHash; $changed = $true }
-        if ($state.pendingProposedHash -or $state.dismissedHash -or $state.conflictLocalHash) {
+        if ($state.pendingProposedHash -or $state.dismissedHash -or $state.conflictLocalHash -or $state.suppressedReportHash) {
             Clear-PendingFields $state
             $state.dismissedHash = $null
             $state.conflictLocalHash = $null
             $state.conflictRemoteHash = $null
+            $state.suppressedReportHash = $null
             $changed = $true
         }
         if ($changed) { Save-State }
@@ -619,7 +826,8 @@ function Sync-OneFile {
                 Open-Conflict -DisplayPath $relativePath -FilePath $fullPath -JobName $jobName `
                     -LocalHash $localHash -RemoteHash $remoteHash -State $state
             } else {
-                Write-Host "[wait] '$relativePath' (job '$jobName') has pending change id=$($state.pendingId); waiting for review on Jenkins."
+                Write-Once -Key ("wait|" + $fullPath + "|" + $state.pendingId + "|" + $state.pendingProposedHash) `
+                    -Message "[wait] '$relativePath' (job '$jobName') has pending change id=$($state.pendingId); waiting for review on Jenkins."
             }
             return
         }
@@ -640,10 +848,14 @@ function Sync-OneFile {
             Open-Conflict -DisplayPath $relativePath -FilePath $fullPath -JobName $jobName `
                 -LocalHash $localHash -RemoteHash $remoteHash -State $state
         } else {
+            # The local file changed after the dismissal: clear it and fall
+            # through to the normal state machine for this file.
             $state.dismissedHash = $null
             Save-State
         }
-        return
+        if ($state.dismissedHash) {
+            return
+        }
     }
 
     # 4) Conflict resolution detection: user edited local file after conflict diff.
@@ -666,9 +878,24 @@ function Sync-OneFile {
     $known = $state.known
 
     # 5) First contact: the job exists and is inline, and the hashes differ.
-    #    -InitialPull applies only to files present at watcher startup.
+    #    -InitialPull applies only to files present at watcher startup, and
+    #    only while their content still matches the startup snapshot.
     if (-not $known) {
+        $allowInitialPull = $false
         if ($InitialPull -and $global:startupFiles.Contains($fullPath)) {
+            $startupHash = $null
+            if ($global:startupFileHashes.ContainsKey($fullPath)) {
+                $startupHash = [string]$global:startupFileHashes[$fullPath]
+            }
+            if ($startupHash -and $startupHash -ne $localHash) {
+                # The file was edited after startup: never overwrite it.
+                Write-Once -Key ("initialpull-changed|" + $fullPath) `
+                    -Message "[pull] skipped initial pull of '$relativePath': the local file changed since startup; reporting instead."
+            } else {
+                $allowInitialPull = $true
+            }
+        }
+        if ($allowInitialPull) {
             $pull = Invoke-JenkinsApi -Method Get -Path 'script-sync-api/pull' -Query @{ job = $jobName }
             if (-not $pull) {
                 $pullCode = [int]$script:lastApiStatus
@@ -676,6 +903,18 @@ function Sync-OneFile {
                     Write-Once -Key ("error|" + $fullPath + "|initialpull|" + $pullCode) `
                         -Message "[error] initial pull of '$relativePath' from job '$jobName' failed (HTTP $pullCode); will retry on rescan."
                 }
+                return
+            }
+            # TOCTOU guard: do not overwrite a local edit that landed while
+            # the pull request was in flight.
+            try {
+                $beforeWriteHash = Get-ScriptHash (Read-TextFileWithRetry $fullPath)
+            } catch {
+                Write-Host "[warn] Could not re-read '$relativePath' before initial pull (file locked?): $($_.Exception.Message); skipping pull."
+                return
+            }
+            if ($beforeWriteHash -ne $localHash) {
+                Write-Host "[pull] aborted initial sync of '$relativePath': local file changed while pulling; the next sync will reconcile it."
                 return
             }
             Write-Host "[pull] initial sync of '$relativePath' from job '$jobName'."
@@ -709,11 +948,6 @@ function Sync-OneFile {
             -LocalHash $localHash -RemoteHash $remoteHash -State $state
         return
     }
-    # Known hash changed remotely or locally in an unexpected way: resync base.
-    if ($remoteHash -eq $localHash) {
-        $state.known = $localHash
-        Save-State
-    }
 }
 
 Load-State
@@ -726,13 +960,22 @@ Write-Host "Pipeline Script Sync watcher v$watcherVersion"
 # Startup set: only files that exist now may be overwritten by -InitialPull.
 $initialFiles = @(Get-GroovyFiles -Root $watchFolder)
 foreach ($f in $initialFiles) {
-    $null = $global:startupFiles.Add([IO.Path]::GetFullPath([string]$f))
+    $startupFullPath = [IO.Path]::GetFullPath([string]$f)
+    $null = $global:startupFiles.Add($startupFullPath)
+    # Snapshot the content hash so a later -InitialPull retry cannot clobber
+    # edits made after startup. PowerShell hashtables are case-insensitive.
+    try {
+        $global:startupFileHashes[$startupFullPath] = Get-ScriptHash ([IO.File]::ReadAllText($startupFullPath))
+    } catch {
+        $global:startupFileHashes[$startupFullPath] = $null
+    }
 }
 foreach ($f in $initialFiles) {
     try {
         Sync-OneFile -FilePath ([string]$f)
     } catch {
         Write-Host "[error] $($_.Exception.Message)"
+        if ($global:stateSaveFailed) { throw }
     }
 }
 
@@ -827,6 +1070,7 @@ try {
                     Sync-OneFile -FilePath $path
                 } catch {
                     Write-Host "[error] $($_.Exception.Message)"
+                    if ($global:stateSaveFailed) { throw }
                 }
             }
         }
@@ -837,21 +1081,27 @@ try {
             $overflow = $true
         }
         if ($overflow -or ($now - $lastRescan).TotalSeconds -ge $currentRescanSec) {
-            $lastRescan = $now
+            $failuresBeforeScan = [int]$global:apiFailCount
             foreach ($f in @(Get-GroovyFiles -Root $watchFolder)) {
                 try {
                     Sync-OneFile -FilePath ([string]$f)
                 } catch {
                     Write-Host "[error] $($_.Exception.Message)"
+                    if ($global:stateSaveFailed) { throw }
                 }
             }
-            $failCount = [int]$global:apiFailCount
-            if ($failCount -gt 0) {
-                $exp = [Math]::Pow(2, [Math]::Min($failCount, 4))
+            # Backoff is based on this scan's failures only (a success for one
+            # file must not hide failures for another), and the next scan is
+            # scheduled after the scan completed, not from its start time.
+            $scanFailures = [int]$global:apiFailCount - $failuresBeforeScan
+            if ($scanFailures -gt 0) {
+                $exp = [Math]::Pow(2, [Math]::Min($scanFailures, 4))
                 $currentRescanSec = [int][Math]::Min($rescanSec * $exp, 300)
             } else {
+                $global:apiFailCount = 0
                 $currentRescanSec = $rescanSec
             }
+            $lastRescan = Get-Date
         }
     }
 } finally {
@@ -877,5 +1127,19 @@ try {
         } catch {
         }
     }
-    Save-State
+    try {
+        Save-State
+    } catch {
+        Write-Host "[error] $($_.Exception.Message)"
+    }
+    if ($script:stateMutexTaken) {
+        try {
+            $stateMutex.ReleaseMutex()
+        } catch {
+        }
+        try {
+            $stateMutex.Dispose()
+        } catch {
+        }
+    }
 }
