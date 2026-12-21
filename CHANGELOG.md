@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-17
+
+Device onboarding and safer first-run sync (Phase A).
+
+### Added
+
+- One-time device enrollment codes generated from **Manage Jenkins → Script Sync** (15-minute lifetime, single use, 160-bit Crockford Base32, hash-only storage).
+- Per-device tokens (`pss_` + 32 random bytes, 256-bit, hash-only storage) returned once by `POST /script-sync-api/enroll` with `Cache-Control: no-store`.
+- `watcher/setup.ps1` interactive Windows wizard: validates inputs, prompts for the code with `Read-Host -AsSecureString`, enrolls, tests the token, backs up existing config/token files, stores the token with Windows DPAPI in `<config>.token`, and writes the new-style config.
+- Device authentication via the `X-Script-Sync-Token` header and a device-only endpoint set (`GET /jobs`, `GET /status`, `GET /pull`, `POST /report`; `push`, `dismiss`, and `revoke` return `403 FORBIDDEN`).
+- `POST /script-sync-api/revoke` and a **Revoke** action in the dashboard device table (immediate revocation; `<config>.token` files and enrollment/revocation timestamps are shown as `ACTIVE`/`REVOKED`).
+- **Device enrollment** section in the Script Sync dashboard with a one-time code page showing the code, expiry, Jenkins root URL, and copy-ready setup command.
+- Recursive `WatchFolder` watching (`IncludeSubdirectories = $true`, reparse points skipped with one warning per session), relative-path job mapping (`team/app/deploy.groovy` → `team/app/deploy`), and root-only legacy flat `JobMap` keys.
+- Safe first-run behavior: no first-run push, no job creation, seed on matching hash, report a pending change on differing hash, explicit skip logs for missing/non-inline jobs, and `-InitialPull` limited to files present at watcher startup.
+- Enrollment failure throttle (10 failures per 60 seconds, `429 TOO_MANY_ATTEMPTS` with `Retry-After`).
+- New Java tests: `DeviceEnrollmentTest`, `DeviceAuthApiTest`, and `SyncDashboardSetupUiTest`, plus the existing integration suite.
+
+### Changed
+
+- Plugin and watcher version bumped to **2.0.0**; Maven builds `pipeline-script-sync-2.0.0.hpi` and `build.ps1` adds it to `dist/` while preserving `dist/pipeline-script-sync-1.0.0.hpi`.
+- Watcher supports two config styles: device-token style (`JenkinsUrl`, `WatchFolder`, `TokenFile`, optional `JobMap`, `DebounceMs`, `RescanSec`) and legacy admin style (`UserId`, `ApiTokenEnv`). When both are present, device auth is used and a warning notes the legacy fields are ignored.
+- Watcher state version is `2.0.0`; state keys remain absolute paths so 1.0.0 state for root-level files is reused. Logs use relative paths, and skip/error lines are de-duplicated per file and reason per session.
+- `FileSystemWatcher.Error` is handled: a buffer overflow schedules a full recursive rescan.
+- `README.md` and `docs/USAGE.md` were restructured around device enrollment, recursive mapping, safe first run, the API auth matrix, and a separate legacy setup section.
+- `watcher/config.sample.json` now uses the device-token style with a nested `JobMap` example.
+
+### Security
+
+- Only SHA-256 hashes of device tokens and enrollment codes are persisted; raw secrets never appear in the plugin XML, watcher config, state file, logs, or audit lines.
+- Enrollment codes expire after 15 minutes and are single-use; failed attempts are throttled; error messages do not reveal which check failed.
+- Device tokens are limited to reading pipeline scripts and reporting pending changes; they cannot push, dismiss, revoke, generate codes, or open the dashboard.
+- Token and code hash comparisons use `MessageDigest.isEqual` over decoded bytes, and device lookup iterates active devices rather than using a hash-map lookup.
+- Device token files are encrypted with Windows DPAPI (current user, current machine) and are not portable; the watcher fails closed with a clear error if decryption fails.
+- `ScriptSyncCrumbExclusion` exempts `/script-sync-api/*` from browser CSRF crumbs; the API authenticates every request itself and mutating endpoints accept JSON only, while dashboard forms keep CSRF crumbs.
+- Device names reject control characters; device revocation is persisted before the response is sent and re-checked before a device-triggered report mutation.
+- `.gitignore` ignores watcher state files and timestamped config/token backups.
+
+### Upgrade notes
+
+- Existing 1.0.0 watcher configs (`UserId` + `ApiTokenEnv`) keep working with admin Basic auth; no device token is required.
+- Existing endpoint response shapes and status codes for admin requests are unchanged.
+- The watcher no longer pushes on first run. A first run with a local file that differs from Jenkins now creates a pending change for review instead of overwriting the job. Use `-InitialPull` only when Jenkins is authoritative for the files present at startup.
+- To adopt device tokens, generate a code in **Manage Jenkins → Script Sync** and run `setup.ps1`; existing dashboard URLs and admin API automation remain compatible.
+
 ## [1.0.0] - 2026-12-16
 
 First public release of the Jenkins plugin and PowerShell watcher.
@@ -98,5 +142,6 @@ First public release of the Jenkins plugin and PowerShell watcher.
 - Pushing a script preserves the target job's existing sandbox setting. Review
   proposed changes carefully before pushing to a non-sandboxed Pipeline job.
 
-[Unreleased]: https://github.com/dthieu125/JenkinsPipelineSync/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/dthieu125/JenkinsPipelineSync/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/dthieu125/JenkinsPipelineSync/releases/tag/v2.0.0
 [1.0.0]: https://github.com/dthieu125/JenkinsPipelineSync/releases/tag/v1.0.0
