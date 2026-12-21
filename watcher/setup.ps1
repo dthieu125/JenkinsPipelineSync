@@ -30,6 +30,54 @@ function Stop-WithError {
     exit 1
 }
 
+function Stop-AfterEnrollment {
+    # Used for every failure after Jenkins created the device: the device
+    # stays enrolled, so always tell the admin how to revoke it.
+    param([string]$Message, [string]$DeviceName, [string]$DeviceId)
+    Write-Host "[error] $Message"
+    $label = $null
+    if ($DeviceName -and $DeviceId) { $label = "Device '$DeviceName' (id $DeviceId)" }
+    elseif ($DeviceId) { $label = "Device id $DeviceId" }
+    elseif ($DeviceName) { $label = "Device '$DeviceName'" }
+    if ($label) {
+        Write-Host "[action] $label was enrolled on Jenkins but this machine is not configured."
+    }
+    if ($DeviceId) {
+        Write-Host "[action] Revoke device id $DeviceId in Manage Jenkins -> Script Sync, then run setup.ps1 again."
+    } else {
+        Write-Host '[action] Check Manage Jenkins -> Script Sync for a newly enrolled device and revoke it, then run setup.ps1 again.'
+    }
+    exit 1
+}
+
+function Write-FileAtomically {
+    # Write to a temp file in the destination folder, then replace/move it,
+    # so a crash never leaves a half-written config or token file.
+    param([string]$Path, [string]$Content, [Text.Encoding]$Encoding)
+    $dir = Split-Path -Parent $Path
+    $tmp = Join-Path $dir ('.' + (Split-Path -Leaf $Path) + '.tmp.' + [Guid]::NewGuid().ToString('N'))
+    $backup = $tmp + '.bak'
+    try {
+        [IO.File]::WriteAllText($tmp, $Content, $Encoding)
+        if (Test-Path -LiteralPath $Path -PathType Leaf) {
+            # File.Replace is atomic; an explicit backup path is required
+            # because an empty/null backup path is rejected by .NET.
+            [IO.File]::Replace($tmp, $Path, $backup)
+        } else {
+            [IO.File]::Move($tmp, $Path)
+        }
+    } finally {
+        foreach ($leftover in @($tmp, $backup)) {
+            try {
+                if (Test-Path -LiteralPath $leftover -PathType Leaf) {
+                    Remove-Item -LiteralPath $leftover -Force -ErrorAction SilentlyContinue
+                }
+            } catch {
+            }
+        }
+    }
+}
+
 function Resolve-FullPath {
     param([string]$Path)
     if ([IO.Path]::IsPathRooted($Path)) {
@@ -91,9 +139,22 @@ $JenkinsUrl = ([string]$JenkinsUrl).Trim().TrimEnd('/')
 $parsedUrl = $null
 if (-not [Uri]::TryCreate($JenkinsUrl, [UriKind]::Absolute, [ref]$parsedUrl) -or
         ($parsedUrl.Scheme -ne 'http' -and $parsedUrl.Scheme -ne 'https')) {
-    Stop-WithError "JenkinsUrl must be an absolute http or https URL: $JenkinsUrl"
+    # Never echo the URL: it may contain userinfo credentials.
+    Stop-WithError 'JenkinsUrl must be an absolute http or https URL (for example https://jenkins.example.com/jenkins).'
 }
-$isLocalHost = $parsedUrl.Host -eq 'localhost' -or $parsedUrl.Host -eq '127.0.0.1' -or $parsedUrl.Host -eq '::1'
+if ($parsedUrl.UserInfo -or $parsedUrl.Query -or $parsedUrl.Fragment) {
+    Stop-WithError 'JenkinsUrl must not contain credentials (userinfo), a query string, or a fragment. Remove them; this wizard enrolls a device token instead.'
+}
+$isLocalHost = $false
+$parsedHost = $parsedUrl.Host.Trim('[', ']')
+if ($parsedHost -eq 'localhost') {
+    $isLocalHost = $true
+} else {
+    $parsedIp = $null
+    if ([Net.IPAddress]::TryParse($parsedHost, [ref]$parsedIp)) {
+        $isLocalHost = [Net.IPAddress]::IsLoopback($parsedIp)
+    }
+}
 if ($parsedUrl.Scheme -eq 'http' -and -not $isLocalHost) {
     Write-Host '[warn] JenkinsUrl uses plain HTTP; the device token travels unencrypted. Use HTTPS for non-local Jenkins.'
 }
@@ -124,7 +185,43 @@ if (-not $Config) {
 $configPath = Resolve-FullPath $Config
 $tokenFile = $configPath + '.token'
 
-# 2) Existing-config confirmation happens before any enrollment request.
+# 2) Preflight: the config and token locations must be writable before the
+#    one-time code is asked for or consumed (a code is single use).
+$configDir = Split-Path -Parent $configPath
+if (-not (Test-Path -LiteralPath $configDir -PathType Container)) {
+    Stop-WithError "Config folder does not exist: $configDir"
+}
+foreach ($targetPath in @($configPath, $tokenFile)) {
+    if (Test-Path -LiteralPath $targetPath -PathType Leaf) {
+        try {
+            $targetAttrs = [IO.File]::GetAttributes($targetPath)
+        } catch {
+            Stop-WithError "Cannot inspect '$targetPath': $($_.Exception.Message)"
+        }
+        if (($targetAttrs -band [IO.FileAttributes]::ReadOnly) -ne 0) {
+            Stop-WithError "File is read-only: $targetPath"
+        }
+        try {
+            $probeStream = [IO.File]::Open($targetPath, [IO.FileMode]::Open, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+            $probeStream.Dispose()
+        } catch {
+            Stop-WithError "File is not writable: $targetPath ($($_.Exception.Message))"
+        }
+    }
+}
+$probePath = Join-Path $configDir ('.setup-write-test.' + [Guid]::NewGuid().ToString('N'))
+try {
+    [IO.File]::WriteAllText($probePath, 'probe')
+} catch {
+    Stop-WithError "Config folder is not writable: $configDir ($($_.Exception.Message))"
+} finally {
+    try {
+        if (Test-Path -LiteralPath $probePath) { Remove-Item -LiteralPath $probePath -Force -ErrorAction SilentlyContinue }
+    } catch {
+    }
+}
+
+# 2b) Existing-config confirmation happens before any enrollment request.
 $existingConfig = $null
 if (Test-Path -LiteralPath $configPath -PathType Leaf) {
     if (-not $Force) {
@@ -151,6 +248,7 @@ try {
     $plainCode = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
 } finally {
     [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+    $secureCode.Dispose()
     $secureCode = $null
 }
 $code = (($plainCode -replace '[\s-]', '')).ToUpperInvariant()
@@ -162,7 +260,11 @@ if ($code -notmatch '^[0-9A-HJKMNP-TV-Z]{32}$') {
 # 3) Enroll (no authentication header; the one-time code is the credential).
 $enrollBody = @{ code = $code; deviceName = $DeviceName } | ConvertTo-Json -Depth 3 -Compress
 $code = $null
-$enroll = Invoke-SetupHttp -Method 'POST' -Url "$JenkinsUrl/script-sync-api/enroll" -JsonBody $enrollBody
+try {
+    $enroll = Invoke-SetupHttp -Method 'POST' -Url "$JenkinsUrl/script-sync-api/enroll" -JsonBody $enrollBody
+} finally {
+    $enrollBody = $null
+}
 if (-not $enroll.ok) {
     $status = $enroll.status
     if ($status -eq 0) {
@@ -196,15 +298,16 @@ if (-not $enroll.ok) {
     Stop-WithError "Enrollment failed (HTTP $status)."
 }
 
-# 4) Parse the success response; never print the token.
+# 4) Parse the success response; never print the token. From here on every
+#    failure reports the enrolled device so it can be revoked.
 if ($enroll.body -and $enroll.body.TrimStart().StartsWith('<')) {
-    Stop-WithError 'Jenkins did not find the Script Sync API at the configured URL. Check that JenkinsUrl includes the context path (for example /jenkins) and that plugin 2.0.0 is installed.'
+    Stop-AfterEnrollment 'Jenkins did not find the Script Sync API at the configured URL. Check that JenkinsUrl includes the context path (for example /jenkins) and that plugin 2.0.0 is installed.'
 }
 $enrolled = $null
 try {
     $enrolled = $enroll.body | ConvertFrom-Json
 } catch {
-    Stop-WithError 'Jenkins returned an unexpected enrollment response. Check that plugin 2.0.0 is installed.'
+    Stop-AfterEnrollment 'Jenkins returned an unexpected enrollment response. Check that plugin 2.0.0 is installed.'
 }
 $token = ''
 $deviceId = ''
@@ -215,47 +318,50 @@ if ($enrolled) {
     if ($enrolled.deviceName) { $returnedName = [string]$enrolled.deviceName }
 }
 if (-not $token -or -not $deviceId -or -not $returnedName) {
-    Stop-WithError 'Jenkins returned an incomplete enrollment response. Check that plugin 2.0.0 is installed.'
+    Stop-AfterEnrollment 'Jenkins returned an incomplete enrollment response. Check that plugin 2.0.0 is installed.' $returnedName $deviceId
 }
 
 # 5) Test the token before writing any local files.
 $jobsResult = Invoke-SetupHttp -Method 'GET' -Url "$JenkinsUrl/script-sync-api/jobs" -Headers @{ 'X-Script-Sync-Token' = $token }
 if (-not $jobsResult.ok) {
     if ($jobsResult.status -eq 401) {
-        Stop-WithError 'The new device token was rejected. The device may have been revoked. Generate a new code and run setup again.'
+        Stop-AfterEnrollment 'The new device token was rejected. The device may have been revoked. Generate a new code and run setup again.' $returnedName $deviceId
     }
     if ($jobsResult.status -eq 0) {
-        Stop-WithError "Cannot reach Jenkins at the configured URL: $($jobsResult.err). Check the URL, VPN, and certificate trust."
+        Stop-AfterEnrollment "Cannot reach Jenkins at the configured URL: $($jobsResult.err). Check the URL, VPN, and certificate trust." $returnedName $deviceId
     }
     if ($jobsResult.status -eq 403) {
-        Stop-WithError 'Jenkins rejected the enrollment request. Check reverse-proxy rules and CSRF settings.'
+        Stop-AfterEnrollment 'Jenkins rejected the request with the new token. Check reverse-proxy rules and CSRF settings.' $returnedName $deviceId
     }
     $isHtmlJobs = ($jobsResult.body -and $jobsResult.body.TrimStart().StartsWith('<'))
     if ($jobsResult.status -eq 404 -or $isHtmlJobs) {
-        Stop-WithError 'Jenkins did not find the Script Sync API at the configured URL. Check that JenkinsUrl includes the context path (for example /jenkins) and that plugin 2.0.0 is installed.'
+        Stop-AfterEnrollment 'Jenkins did not find the Script Sync API at the configured URL. Check that JenkinsUrl includes the context path (for example /jenkins) and that plugin 2.0.0 is installed.' $returnedName $deviceId
     }
-    Stop-WithError "Token test failed (HTTP $($jobsResult.status))."
+    Stop-AfterEnrollment "Token test failed (HTTP $($jobsResult.status))." $returnedName $deviceId
 }
 $jobsParsed = $null
 try {
     $jobsParsed = $jobsResult.body | ConvertFrom-Json
 } catch {
-    Stop-WithError 'Jenkins returned an unexpected API response. Check that JenkinsUrl includes the context path and that plugin 2.0.0 is installed.'
+    Stop-AfterEnrollment 'Jenkins returned an unexpected API response. Check that JenkinsUrl includes the context path and that plugin 2.0.0 is installed.' $returnedName $deviceId
 }
 if ($null -eq $jobsParsed -or $null -eq $jobsParsed.PSObject.Properties['jobs']) {
-    Stop-WithError 'Jenkins did not return a jobs list. Check that JenkinsUrl includes the context path and that plugin 2.0.0 is installed.'
+    Stop-AfterEnrollment 'Jenkins did not return a jobs list. Check that JenkinsUrl includes the context path and that plugin 2.0.0 is installed.' $returnedName $deviceId
 }
 
 # 6-8) Back up existing files, encrypt the token with DPAPI, write the token
-#      file and the new-style config. A failure here leaves an enrolled device
-#      on Jenkins, so print its id and instruct the admin to revoke it.
+#      file and the new-style config atomically. On failure the previous
+#      config/token are restored so the pair never mismatches; the enrolled
+#      device is reported for revocation either way.
 $timestamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $configBackup = $null
 $tokenBackup = $null
 $tokenExisted = Test-Path -LiteralPath $tokenFile -PathType Leaf
+$configExisted = Test-Path -LiteralPath $configPath -PathType Leaf
 $wroteToken = $false
+$wroteConfig = $false
 try {
-    if (Test-Path -LiteralPath $configPath -PathType Leaf) {
+    if ($configExisted) {
         $configBackup = $configPath + '.bak-' + $timestamp
         Copy-Item -LiteralPath $configPath -Destination $configBackup -Force
     }
@@ -264,40 +370,95 @@ try {
         Copy-Item -LiteralPath $tokenFile -Destination $tokenBackup -Force
     }
     $secureToken = ConvertTo-SecureString -String $token -AsPlainText -Force
-    $cipherText = ConvertFrom-SecureString -SecureString $secureToken
-    [IO.File]::WriteAllText($tokenFile, $cipherText, [Text.Encoding]::ASCII)
+    try {
+        $cipherText = ConvertFrom-SecureString -SecureString $secureToken
+    } finally {
+        $secureToken.Dispose()
+        $secureToken = $null
+    }
+    Write-FileAtomically -Path $tokenFile -Content $cipherText -Encoding ([Text.Encoding]::ASCII)
+    $cipherText = $null
     $wroteToken = $true
 
+    # The token lives next to the config file, so store only its file name:
+    # the config stays valid if the pair is moved to another folder.
+    $tokenLeaf = Split-Path -Leaf $tokenFile
     $newConfig = [ordered]@{
         JenkinsUrl  = $JenkinsUrl
         WatchFolder = $WatchFolder
-        TokenFile   = $tokenFile
+        TokenFile   = $tokenLeaf
     }
     if ($existingConfig) {
         $jobMapProp = $existingConfig.PSObject.Properties['JobMap']
         if ($jobMapProp -and $null -ne $jobMapProp.Value) {
             $newConfig['JobMap'] = $jobMapProp.Value
         }
+        # Only carry over numeric settings the watcher accepts (same ranges).
         $debounceProp = $existingConfig.PSObject.Properties['DebounceMs']
         if ($debounceProp -and $null -ne $debounceProp.Value) {
-            $newConfig['DebounceMs'] = $debounceProp.Value
+            $debounceCheck = 0
+            if ([int]::TryParse([string]$debounceProp.Value, [ref]$debounceCheck) -and
+                    $debounceCheck -ge 1 -and $debounceCheck -le 600000) {
+                $newConfig['DebounceMs'] = $debounceCheck
+            } else {
+                Write-Host "[warn] Existing DebounceMs '$($debounceProp.Value)' is not a valid integer (1-600000); not copied."
+            }
         }
         $rescanProp = $existingConfig.PSObject.Properties['RescanSec']
         if ($rescanProp -and $null -ne $rescanProp.Value) {
-            $newConfig['RescanSec'] = $rescanProp.Value
+            $rescanCheck = 0
+            if ([int]::TryParse([string]$rescanProp.Value, [ref]$rescanCheck) -and
+                    $rescanCheck -ge 1 -and $rescanCheck -le 86400) {
+                $newConfig['RescanSec'] = $rescanCheck
+            } else {
+                Write-Host "[warn] Existing RescanSec '$($rescanProp.Value)' is not a valid integer (1-86400); not copied."
+            }
         }
     }
     $configJson = $newConfig | ConvertTo-Json -Depth 6
-    [IO.File]::WriteAllText($configPath, $configJson, (New-Object System.Text.UTF8Encoding($false)))
+    Write-FileAtomically -Path $configPath -Content $configJson -Encoding (New-Object System.Text.UTF8Encoding($false))
+    $wroteConfig = $true
 } catch {
-    if ($wroteToken -and -not $tokenExisted -and (Test-Path -LiteralPath $tokenFile -PathType Leaf)) {
-        try { Remove-Item -LiteralPath $tokenFile -Force -ErrorAction SilentlyContinue } catch { }
+    $writeError = $_
+    # Roll back so config and token never point at mismatched state.
+    $restoreProblems = @()
+    if ($wroteConfig) {
+        try {
+            if ($configBackup) {
+                Copy-Item -LiteralPath $configBackup -Destination $configPath -Force
+            } elseif ($configExisted) {
+                $restoreProblems += "No config backup available to restore $configPath."
+            } else {
+                Remove-Item -LiteralPath $configPath -Force -ErrorAction Stop
+            }
+        } catch {
+            $restoreProblems += "Could not restore the previous config: $($_.Exception.Message)"
+        }
     }
-    Write-Host "[error] Failed to write setup files: $($_.Exception.Message)"
-    Write-Host "[action] Device '$returnedName' (id $deviceId) was enrolled on Jenkins but this machine is not configured."
-    Write-Host "[action] Revoke device id $deviceId in Manage Jenkins -> Script Sync, then run setup.ps1 again."
-    exit 1
+    if ($wroteToken) {
+        try {
+            if ($tokenBackup) {
+                Copy-Item -LiteralPath $tokenBackup -Destination $tokenFile -Force
+            } elseif (-not $tokenExisted) {
+                Remove-Item -LiteralPath $tokenFile -Force -ErrorAction Stop
+            }
+        } catch {
+            $restoreProblems += "Could not restore the previous token file: $($_.Exception.Message)"
+        }
+    }
+    Write-Host "[error] Failed to write setup files: $($writeError.Exception.Message)"
+    if ($configBackup) { Write-Host "[info] Config backup kept at: $configBackup" }
+    if ($tokenBackup) { Write-Host "[info] Token backup kept at: $tokenBackup" }
+    foreach ($problem in $restoreProblems) {
+        Write-Host "[warn] $problem"
+    }
+    Stop-AfterEnrollment 'The local configuration could not be written.' $returnedName $deviceId
 }
+# Drop the remaining in-memory copies of the token and API responses.
+$token = $null
+$enrolled = $null
+if ($enroll) { $enroll.body = $null }
+if ($jobsResult) { $jobsResult.body = $null }
 
 # 9-10) Summary, next command, and security notes.
 if ($existingConfig) {
