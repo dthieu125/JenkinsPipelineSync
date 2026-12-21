@@ -313,20 +313,25 @@ function Get-MappingForFile {
             }
         }
         # Legacy fallback (last resort): old 1.x configs mapped by flat file
-        # name only ("deploy.groovy": "folder/deploy"). A nested file with no
-        # relative-path key still honours such a flat key, after all
-        # relative-path candidates above missed.
-        $baseName = $normalized.Split('/')[-1]
-        $baseLower = $baseName.ToLowerInvariant()
-        $baseWithoutLower = $baseLower
-        if ($baseLower.EndsWith('.groovy', [StringComparison]::OrdinalIgnoreCase)) {
-            $baseWithoutLower = $baseLower.Substring(0, $baseLower.Length - 7)
-        }
-        foreach ($candidate in @($baseLower, $baseWithoutLower)) {
-            if ($entries.ContainsKey($candidate)) {
-                $value = ((([string]$entries[$candidate]) -replace '\\', '/').Trim()).TrimStart('/').TrimEnd('/')
-                if ($value) {
-                    return @{ jobName = $value; mapped = $true }
+        # name only ("deploy.groovy": "folder/deploy"). This applies to files
+        # at the root of WatchFolder only; nested files must use a relative
+        # path key, otherwise they derive their job name from the relative
+        # path. The candidates above are identical for root files, so this
+        # block is effectively unreachable, but kept for clarity of the
+        # legacy contract.
+        if (-not $normalized.Contains('/')) {
+            $baseName = $normalized
+            $baseLower = $baseName.ToLowerInvariant()
+            $baseWithoutLower = $baseLower
+            if ($baseLower.EndsWith('.groovy', [StringComparison]::OrdinalIgnoreCase)) {
+                $baseWithoutLower = $baseLower.Substring(0, $baseLower.Length - 7)
+            }
+            foreach ($candidate in @($baseLower, $baseWithoutLower)) {
+                if ($entries.ContainsKey($candidate)) {
+                    $value = ((([string]$entries[$candidate]) -replace '\\', '/').Trim()).TrimStart('/').TrimEnd('/')
+                    if ($value) {
+                        return @{ jobName = $value; mapped = $true }
+                    }
                 }
             }
         }
@@ -351,11 +356,12 @@ function Get-GroovyFiles {
         }
         foreach ($child in $children) {
             # Reparse points (junctions/symlinks) are never followed: they
-            # could escape WatchFolder or create cycles. Warn once per path.
+            # could escape WatchFolder or create cycles. Every one is
+            # skipped; the warning is shown once per session only.
             $isReparse = ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0
             if ($isReparse) {
-                Write-Once -Key ("reparse|" + $child.FullName) `
-                    -Message "[warn] skipping reparse point '$($child.FullName)' (junction or symbolic link)."
+                Write-Once -Key 'reparse|session' `
+                    -Message "[warn] skipping reparse point '$($child.FullName)' (junction or symbolic link). Other reparse points will be skipped silently in this session."
                 continue
             }
             if ($child.PSIsContainer) {
@@ -644,18 +650,17 @@ function Pull-RemoteChange {
     $State.dismissedHash = $null
     $State.conflictLocalHash = $null
     $State.conflictRemoteHash = $null
+    $State.suppressedReportHash = $null
     Save-State
 }
 
 function Send-Report {
     # Shared report handling for first contact and later local edits. Every
-    # API status is handled: JOB_NOT_FOUND/UNSUPPORTED are remembered per
-    # local hash so the watcher does not repost the same report forever.
+    # API status is handled. JOB_NOT_FOUND/UNSUPPORTED leave the saved state
+    # untouched and are skipped by the /status gate on subsequent rescans
+    # (404 or non-inline), so the same report is never reposted in a loop.
     param([string]$DisplayPath, [string]$JobName, [string]$LocalScript, [string]$FilePath,
         [string]$LocalHash, [string]$RemoteHash, $State, [string]$Context)
-    if ($State.suppressedReportHash -and $State.suppressedReportHash -eq $LocalHash) {
-        return
-    }
     if ($Context -eq 'local') {
         Write-Host "[report] $DisplayPath -> job '$JobName'; reporting local change."
     }
@@ -695,13 +700,12 @@ function Send-Report {
         Write-Once -Key ("seed|" + $FilePath) `
             -Message "[seed] '$DisplayPath' matches job '$JobName'; no action."
     } elseif ($status -eq 'JOB_NOT_FOUND') {
-        $State.suppressedReportHash = $LocalHash
-        Save-State
+        # Leave state empty: the /status gate (404) prevents reposting on
+        # rescans, and the report will be retried if the job appears.
         Write-Once -Key ("skip|" + $FilePath + "|missing") `
             -Message "[skip] job '$JobName' does not exist on Jenkins; not creating it."
     } elseif ($status -eq 'UNSUPPORTED') {
-        $State.suppressedReportHash = $LocalHash
-        Save-State
+        # Leave state empty: the /status gate (non-inline) prevents reposting.
         Write-Once -Key ("skip|" + $FilePath + "|noninline") `
             -Message "[skip] job '$JobName' is not inline"
     } elseif ($status -eq 'UNAUTHORIZED' -or $status -eq 'FORBIDDEN') {
