@@ -264,32 +264,46 @@ The watcher warns if a non-local URL uses plain HTTP because the API token trave
 
 ## 4. REST API
 
-All endpoints require Jenkins `ADMINISTER` permission. Authenticate with the Jenkins user id and API token using HTTP Basic auth. The watcher uses these endpoints directly.
-
 Base path: `/script-sync-api`
 
-| Endpoint | Method | Body / Query | Response |
-|---|---|---|---|
-| `/script-sync-api/jobs` | GET | – | List of pipeline jobs with `scriptHash`, `definitionType`, `actionableChanges` and actionable `pendingChanges` count |
-| `/script-sync-api/status?job=X` | GET | `job` | Hash, `definitionType`, actionable change count and `actionableChanges` array for one job |
-| `/script-sync-api/pull?job=X` | GET | `job` | Current inline script of the job (`script`, `scriptHash`, `sandbox`, ...) |
-| `/script-sync-api/report` | POST | JSON `{jobFullName, script, localPath?, note?}` | `REPORTED` or `UNCHANGED` + unified diff |
-| `/script-sync-api/push` | POST | JSON `{id}` or `{jobFullName, script}` | `APPLIED`, `STALE`, `UNCHANGED`, or error status |
-| `/script-sync-api/dismiss` | POST | JSON `{id}` | `DISMISSED` |
+Two credential types are accepted:
+
+- **Admin:** Jenkins session or HTTP Basic auth with a Jenkins user and API token. Admin requests keep every 1.0.0 behavior and can reach every endpoint.
+- **Device token:** `X-Script-Sync-Token: pss_...` header returned once by `/script-sync-api/enroll`. Device tokens can only call `GET /jobs`, `GET /status`, `GET /pull`, and `POST /report`; `push`, `dismiss`, and `revoke` return `403 FORBIDDEN`.
+
+`POST /script-sync-api/enroll` is unauthenticated by design; the one-time enrollment code is the credential. No other endpoint accepts anonymous access; requests with neither an admin session/Basic auth nor a valid device header keep Jenkins's `403` response. Admin authentication wins when both are present.
+
+| Endpoint | Method | Auth | Body / Query | Response |
+|---|---|---|---|---|
+| `/script-sync-api/jobs` | GET | Admin or device | – | List of pipeline jobs with `scriptHash`, `definitionType`, `actionableChanges`, and actionable `pendingChanges` count |
+| `/script-sync-api/status?job=X` | GET | Admin or device | `job` | Hash, `definitionType`, actionable change count, and `actionableChanges` for one job |
+| `/script-sync-api/pull?job=X` | GET | Admin or device | `job` | Current inline script of the job (`script`, `scriptHash`, `sandbox`, ...) |
+| `/script-sync-api/report` | POST | Admin or device | JSON `{jobFullName, script, localPath?, note?}` | `REPORTED` or `UNCHANGED` + unified diff; device reports set `reportedBy` to `device:<name>` |
+| `/script-sync-api/enroll` | POST | One-time code | JSON `{code, deviceName}` | `200 ENROLLED` with `deviceId`, `deviceName`, `token`, `createdAt`; the token is shown once |
+| `/script-sync-api/revoke` | POST | Admin only | JSON `{deviceId}` | `REVOKED` with `alreadyRevoked`, or `404 DEVICE_NOT_FOUND` |
+| `/script-sync-api/push` | POST | Admin only | JSON `{id}` or `{jobFullName, script}` | `APPLIED`, `STALE`, `UNCHANGED`, or an error status; device tokens get `403 FORBIDDEN` |
+| `/script-sync-api/dismiss` | POST | Admin only | JSON `{id}` | `DISMISSED`; device tokens get `403 FORBIDDEN` |
 
 Notes:
 
-- Mutating endpoints (`report`, `push`, `dismiss`) only accept **POST** with `Content-Type: application/json`. GET requests are rejected.
-- Request bodies are limited to 2 MB; scripts are limited to 1 MB / non-blank in both report and direct push.
-- Error responses use appropriate HTTP status codes, including `400` for invalid input/JSON, `404` for unknown jobs/change ids, `409` for `NOT_ACTIONABLE`/`UNSUPPORTED`/storage limits, and `413` for oversized requests.
-- `scriptHash` is SHA-256 lowercase hex over UTF-8 bytes, matching the PowerShell watcher for non-ASCII text and CRLF/LF content.
-- `localPath` and `note` are truncated to configured metadata limits.
+- Mutating API endpoints accept only **POST** with `Content-Type: application/json`; other content types return `415` and GET requests are rejected. Bodies are limited to 2 MB (`413 TOO_LARGE`); scripts are limited to 1 MB and must not be blank.
+- Response status codes: `400 BAD_REQUEST`, `401 UNAUTHORIZED` (bad/revoked device token) or `INVALID_CODE`, `403 FORBIDDEN`, `404 JOB_NOT_FOUND` / `NOT_FOUND` / `DEVICE_NOT_FOUND`, `409` for `NOT_ACTIONABLE` / `UNSUPPORTED` / `LIMIT_REACHED` / `DEVICE_LIMIT_REACHED`, `413 TOO_LARGE`, and `429 TOO_MANY_ATTEMPTS` for enrollment throttling (with `Retry-After`). Enrollment and revoke persistence failures return `500 ERROR`; existing endpoints keep their 1.0.0 `ERROR` mapping (`400`).
+- Enrollment codes are normalized by trimming, removing dashes/whitespace, and uppercasing; they must be 32 Crockford Base32 characters (`^[0-9A-HJKMNP-TV-Z]{32}$`), expire after 15 minutes, and are single-use. Ten failed enrollment attempts within 60 seconds trigger `429` with `Retry-After`.
+- Only SHA-256 hashes of device tokens and enrollment codes are stored in Jenkins. Device tokens start with `pss_` (47 characters, 256 bits) and are returned only by `/enroll` with `Cache-Control: no-store`.
+- `scriptHash` is SHA-256 lowercase hex over UTF-8 bytes, matching the PowerShell watcher for non-ASCII text and CRLF/LF content. `localPath` and `note` are truncated to configured metadata limits.
+- The API is exempt from Jenkins browser CSRF crumbs because it authenticates every request itself and mutating endpoints accept JSON only. Dashboard forms (`generateCode`, `revoke-<id>`, `prune`, `push`, `dismiss`) keep CSRF crumbs.
+- Do not send tokens or API tokens over plain HTTP to non-local Jenkins.
 
-Example:
+Examples:
 
 ```powershell
+# Admin API token
 $headers = @{ Authorization = 'Basic ' + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes('admin:API_TOKEN')) }
 Invoke-RestMethod -Uri 'http://localhost:8080/jenkins/script-sync-api/jobs' -Headers $headers
+
+# Device token (returned once by setup.ps1 / enroll)
+$tokenHeaders = @{ 'X-Script-Sync-Token' = '<pss_...>' }
+Invoke-RestMethod -Uri 'http://localhost:8080/jenkins/script-sync-api/jobs' -Headers $tokenHeaders
 ```
 
 ---
@@ -309,13 +323,20 @@ Combined with `code --diff` launched by the watcher during conflicts, this gives
 
 | Symptom | Cause / Fix |
 |---|---|
-| `403 Forbidden` from watcher | Wrong or expired API token, or the user lacks `ADMINISTER` permission. |
-| Watcher skips a job (`[skip] ... is not inline`) | The job uses "Pipeline script from SCM" — this plugin currently supports inline Pipeline scripts only. |
-| Watcher returns 404 | `JenkinsUrl` is missing the context path (for example `/jenkins`) or the job name in `JobMap` is wrong. |
+| `401 UNAUTHORIZED` / `[auth] device token rejected` | The device token was revoked or is invalid. Generate a new code in **Manage Jenkins → Script Sync**, run `setup.ps1` again, and restart the watcher. |
+| `403 Forbidden` from watcher | With legacy Basic auth: wrong/expired API token or the user lacks `ADMINISTER`. With a device token: a reverse proxy may be stripping the `X-Script-Sync-Token` header (check proxy header forwarding) or Jenkins returned its access-denied page. |
+| `setup.ps1` says the token file cannot be decrypted | The DPAPI token file was copied from another Windows user or machine. Run `setup.ps1` again on this machine with a new enrollment code. |
+| `setup.ps1` reports `INVALID_CODE` | The code is expired (15 minutes), already used, or replaced by a newer code. Generate a new code and retry. |
+| `setup.ps1` reports `DEVICE_LIMIT_REACHED` | 100 devices are enrolled and none are revoked. Revoke an unused device in the dashboard and generate a new code. |
+| `setup.ps1` reports the Script Sync API was not found | `JenkinsUrl` is missing the context path (for example `/jenkins`) or plugin 2.0.0 is not installed. |
+| Watcher skips a job (`[skip] ... is not inline`) | The job uses "Pipeline script from SCM"; the plugin supports inline Pipeline scripts only. |
+| Watcher logs `[skip] job '...' does not exist on Jenkins; not creating it.` | The mapped job does not exist. Create the job in Jenkins or fix `JobMap`; the watcher never creates jobs. |
+| Watcher returns 404 | `JenkinsUrl` is missing the context path (for example `/jenkins`) or the job name in `JobMap` is wrong. Nested files derive `folder/sub/job` from the relative path. |
 | Banner does not appear | No changes in `PENDING`/`STALE` state, the current user is not an admin, or the change was already applied/dismissed; check the watcher console output. |
-| Watcher does not see changes | Files must be directly inside `WatchFolder` (no subfolders in phase 1) and must have the `.groovy` extension. Delete/rename events also trigger reconciliation. |
+| Watcher does not see changes | Files must be under `WatchFolder` with the `.groovy` extension. Directory junctions/symlinks are skipped (one warning per session). Delete/rename events also trigger reconciliation. |
 | Watcher repeats old local edits after dismiss | This is intentional: a dismissed local revision is kept locally and not re-reported until the file changes again. |
-| Watcher cannot find config / token | Ensure `watcher\config.json` exists and the environment variable named by `ApiTokenEnv` is set in the current terminal session. |
+| Watcher cannot find config / token | Ensure `watcher\config.json` and the `TokenFile` it names exist; for legacy configs ensure the environment variable named by `ApiTokenEnv` is set in the current terminal. |
+| First run reports a difference instead of pushing | Expected in 2.0.0: the watcher never pushes on first contact. Review the pending change in **Manage Jenkins → Script Sync**, or use `-InitialPull` for startup files if Jenkins is authoritative. |
 | `java` or `mvn` not found when building | Install JDK 17+ and Maven 3.9+, or set `JAVA_HOME` / `MAVEN_HOME`; `build.ps1` also tries `%USERPROFILE%\tools\env.ps1` if present. |
 | Maven runs out of memory | Use a larger page file, run `mvn -DforkCount=0` for tests, or add `-XX:+UseSerialGC` to `MAVEN_OPTS`. |
 
@@ -323,13 +344,18 @@ Combined with `code --diff` launched by the watcher during conflicts, this gives
 
 ## 7. Code overview
 
-- `PluginImpl` — persists tracked changes to `$JENKINS_HOME/plugins/pipeline-script-sync.xml` (XStream); batched saves and bounded storage.
+- `PluginImpl` — persists pending changes, enrolled devices, and the active enrollment code to `$JENKINS_HOME/plugins/pipeline-script-sync.xml` (XStream); batched saves and bounded storage.
 - `PendingChange` / `ChangeStatus` — model and lifecycle `PENDING → APPLIED | DISMISSED | STALE`.
+- `SyncDevice` / `EnrollmentCode` — persisted device metadata (token hash, revocation) and one-time code metadata (code hash, expiry, consumption); no raw secrets.
+- `SyncActor` — admin or device principal passed to `SyncService`.
+- `SyncAuthService` — enrollment code generation, hashing, enrollment, device authentication, revocation, failure throttling, and cleanup.
+- `ScriptSyncCrumbExclusion` — exempts `/script-sync-api/*` from browser CSRF crumbs.
 - `DiffService` — unified and side-by-side diffs (`java-diff-utils`); raw text segments escaped once by Jelly.
-- `SyncService` — business logic: report/push/pushScript/dismiss, serialized mutations, validation, audit logs, SHA-256 conflict hashes.
-- `ScriptSyncApi` — REST `RootAction` mounted at `/script-sync-api/*`; POST-only mutations and JSON/size validation.
-- `SyncDashboard` — `ManagementLink` review page at `/manage/script-sync/` with filters, prune, detail diff and push/dismiss actions.
+- `SyncService` — business logic: actor-aware report, push/pushScript/dismiss, serialized mutations, validation, audit logs, SHA-256 conflict hashes.
+- `ScriptSyncApi` — REST `UnprotectedRootAction` mounted at `/script-sync-api/*`; admin or device auth, endpoint capabilities, POST-only mutations and JSON/size validation, `enroll`, and `revoke`.
+- `SyncDashboard` — `ManagementLink` page at `/manage/script-sync/` with device enrollment, one-time code page, device table/revoke, filters, prune, detail diff, and push/dismiss actions.
 - `SyncBannerDecorator` — admin-only `PageDecorator` that renders the pending-changes banner on every page.
 - `SyncActionFactory` + `SyncBadgeAction` — per-job **Script Sync (n)** link counting actionable changes only.
-- `watcher/watcher.ps1` — `FileSystemWatcher` + persisted two-way sync state machine (push/report/pull/conflict/dismiss).
+- `watcher/setup.ps1` — interactive Windows enrollment wizard (DPAPI token, config backup, connection test).
+- `watcher/watcher.ps1` — `FileSystemWatcher` + persisted two-way sync state machine (report/pull/conflict/dismiss) with device-token or legacy Basic auth, recursive mapping, and safe first run.
 - `build.ps1` / `build.bat` — one-command build producing versioned `.hpi` files in `target/` and `dist/`.
