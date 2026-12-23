@@ -1,6 +1,7 @@
 package io.jenkins.plugins.pipelinesync;
 
 import hudson.Plugin;
+import java.io.IOException;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -25,11 +26,27 @@ public class PluginImpl extends Plugin {
 
     private static final Logger LOGGER = Logger.getLogger(PluginImpl.class.getName());
 
+    public static final int DEFAULT_HISTORY_MAX_VERSIONS_PER_JOB = 50;
+    public static final int MIN_HISTORY_MAX_VERSIONS_PER_JOB = 1;
+    public static final int MAX_HISTORY_MAX_VERSIONS_PER_JOB = 500;
+    public static final long DEFAULT_HISTORY_MAX_TOTAL_CHARS = 16L * 1024 * 1024;
+    public static final long MIN_HISTORY_MAX_TOTAL_CHARS = 1024L * 1024;
+    public static final long MAX_HISTORY_MAX_TOTAL_CHARS = 64L * 1024 * 1024;
+    public static final int DEFAULT_HISTORY_RETENTION_DAYS = 90;
+    public static final int MIN_HISTORY_RETENTION_DAYS = 1;
+    public static final int MAX_HISTORY_RETENTION_DAYS = 3650;
+
     private Map<String, PendingChange> changes = new LinkedHashMap<>();
     /** Enrolled devices, capped at 100 including revoked entries. */
     private List<SyncDevice> devices = new ArrayList<>();
     /** The single active or last-used enrollment code, hash-only. */
     private EnrollmentCode enrollmentCode;
+    /** Per-job applied-version history; each list is sorted oldest revision first. */
+    private Map<String, List<ScriptVersion>> history = new LinkedHashMap<>();
+    private int historyMaxVersionsPerJob = DEFAULT_HISTORY_MAX_VERSIONS_PER_JOB;
+    private long historyMaxTotalChars = DEFAULT_HISTORY_MAX_TOTAL_CHARS;
+    private int historyRetentionDays = DEFAULT_HISTORY_RETENTION_DAYS;
+    private transient IOException saveFailureForTests;
 
     public PluginImpl() {
     }
@@ -38,19 +55,56 @@ public class PluginImpl extends Plugin {
     public void start() throws Exception {
         load();
         clearStaleEnrollmentCode();
-        LOGGER.info(() -> "Pipeline Script Sync loaded with " + changes.size() + " tracked change(s) and "
-                + devices.size() + " device(s)");
+        LOGGER.info(() -> "Pipeline Script Sync loaded with " + changes.size() + " tracked change(s), "
+                + totalHistoryCount() + " history version(s) and " + devices.size() + " device(s)");
     }
 
     @Override
     public void load() throws java.io.IOException {
         super.load();
+        normalizeLoadedState();
+    }
+
+    synchronized void normalizeLoadedState() {
         if (changes == null) {
             changes = new LinkedHashMap<>();
         }
         if (devices == null) {
             devices = new ArrayList<>();
         }
+        if (history == null) {
+            history = new LinkedHashMap<>();
+        }
+        history.entrySet().removeIf(e -> e.getKey() == null || e.getValue() == null);
+        for (List<ScriptVersion> list : history.values()) {
+            list.removeIf(java.util.Objects::isNull);
+        }
+        if (historyMaxVersionsPerJob < MIN_HISTORY_MAX_VERSIONS_PER_JOB
+                || historyMaxVersionsPerJob > MAX_HISTORY_MAX_VERSIONS_PER_JOB) {
+            historyMaxVersionsPerJob = DEFAULT_HISTORY_MAX_VERSIONS_PER_JOB;
+        }
+        if (historyMaxTotalChars < MIN_HISTORY_MAX_TOTAL_CHARS
+                || historyMaxTotalChars > MAX_HISTORY_MAX_TOTAL_CHARS) {
+            historyMaxTotalChars = DEFAULT_HISTORY_MAX_TOTAL_CHARS;
+        }
+        if (historyRetentionDays < MIN_HISTORY_RETENTION_DAYS
+                || historyRetentionDays > MAX_HISTORY_RETENTION_DAYS) {
+            historyRetentionDays = DEFAULT_HISTORY_RETENTION_DAYS;
+        }
+    }
+
+    @Override
+    public synchronized void save() throws IOException {
+        if (saveFailureForTests != null) {
+            IOException e = saveFailureForTests;
+            saveFailureForTests = null;
+            throw e;
+        }
+        super.save();
+    }
+
+    synchronized void failNextSaveForTests(IOException failure) {
+        this.saveFailureForTests = failure;
     }
 
     /**
@@ -312,6 +366,237 @@ public class PluginImpl extends Plugin {
             }
         }
         return oldest;
+    }
+
+    public synchronized int getHistoryMaxVersionsPerJob() {
+        return historyMaxVersionsPerJob;
+    }
+
+    public synchronized long getHistoryMaxTotalChars() {
+        return historyMaxTotalChars;
+    }
+
+    public synchronized int getHistoryRetentionDays() {
+        return historyRetentionDays;
+    }
+
+    public synchronized void setHistoryLimitsNoSave(int maxVersions, long maxTotalChars, int retentionDays) {
+        this.historyMaxVersionsPerJob = maxVersions;
+        this.historyMaxTotalChars = maxTotalChars;
+        this.historyRetentionDays = retentionDays;
+    }
+
+    /** Newest-first copy of one job's history. */
+    public synchronized List<ScriptVersion> listHistory(String jobFullName) {
+        if (jobFullName == null) {
+            return Collections.emptyList();
+        }
+        List<ScriptVersion> list = history.get(jobFullName);
+        if (list == null) {
+            return Collections.emptyList();
+        }
+        List<ScriptVersion> copy = new ArrayList<>(list);
+        copy.sort((a, b) -> Long.compare(b.getRevision(), a.getRevision()));
+        return Collections.unmodifiableList(copy);
+    }
+
+    public synchronized ScriptVersion findHistoryVersion(String id) {
+        if (id == null) {
+            return null;
+        }
+        for (List<ScriptVersion> list : history.values()) {
+            for (ScriptVersion v : list) {
+                if (id.equals(v.getId())) {
+                    return v;
+                }
+            }
+        }
+        return null;
+    }
+
+    public synchronized void addHistoryVersionNoSave(ScriptVersion version) {
+        if (version == null || version.getJobFullName() == null) {
+            return;
+        }
+        history.computeIfAbsent(version.getJobFullName(), k -> new ArrayList<>()).add(version);
+        history.get(version.getJobFullName()).sort((a, b) -> Long.compare(a.getRevision(), b.getRevision()));
+    }
+
+    public synchronized List<String> historyJobNames() {
+        List<String> names = new ArrayList<>(history.keySet());
+        Collections.sort(names);
+        return Collections.unmodifiableList(names);
+    }
+
+    public synchronized int totalHistoryCount() {
+        int n = 0;
+        for (List<ScriptVersion> list : history.values()) {
+            n += list.size();
+        }
+        return n;
+    }
+
+    public synchronized long totalHistoryChars() {
+        long n = 0;
+        for (List<ScriptVersion> list : history.values()) {
+            for (ScriptVersion v : list) {
+                n += v.getScriptChars();
+            }
+        }
+        return n;
+    }
+
+    /**
+     * Applies age retention, per-job version cap, and global char cap.
+     *
+     * @param protectedVersionId version just added; never removed by the total-char pass
+     * @return true when any version was removed
+     */
+    public synchronized boolean pruneHistoryNoSave(String protectedVersionId, long now) {
+        boolean modified = false;
+        long cutoff = now - historyRetentionDays * 24L * 3600L * 1000L;
+        for (Iterator<Map.Entry<String, List<ScriptVersion>>> it = history.entrySet().iterator(); it.hasNext(); ) {
+            Map.Entry<String, List<ScriptVersion>> entry = it.next();
+            List<ScriptVersion> list = entry.getValue();
+            list.removeIf(Objects::isNull);
+            list.sort((a, b) -> Long.compare(a.getRevision(), b.getRevision()));
+            if (list.size() > 1) {
+                int removeCount = 0;
+                while (removeCount < list.size() - 1 && list.get(removeCount).getTimestamp() < cutoff) {
+                    removeCount++;
+                }
+                if (removeCount > 0) {
+                    list.subList(0, removeCount).clear();
+                    modified = true;
+                }
+            }
+            if (list.size() > historyMaxVersionsPerJob) {
+                list.subList(0, list.size() - historyMaxVersionsPerJob).clear();
+                modified = true;
+            }
+            if (list.isEmpty()) {
+                it.remove();
+            }
+        }
+        while (totalHistoryChars() > historyMaxTotalChars) {
+            String removeJob = null;
+            ScriptVersion removeVersion = null;
+            for (Map.Entry<String, List<ScriptVersion>> entry : history.entrySet()) {
+                for (ScriptVersion candidate : entry.getValue()) {
+                    if (candidate.getId() != null && candidate.getId().equals(protectedVersionId)) {
+                        continue;
+                    }
+                    if (removeVersion == null
+                            || candidate.getTimestamp() < removeVersion.getTimestamp()
+                            || (candidate.getTimestamp() == removeVersion.getTimestamp()
+                                && (entry.getKey().compareTo(removeJob) < 0
+                                    || (entry.getKey().equals(removeJob)
+                                        && candidate.getRevision() < removeVersion.getRevision())))) {
+                        removeJob = entry.getKey();
+                        removeVersion = candidate;
+                    }
+                }
+            }
+            if (removeVersion == null) {
+                break;
+            }
+            history.get(removeJob).remove(removeVersion);
+            if (history.get(removeJob).isEmpty()) {
+                history.remove(removeJob);
+            }
+            modified = true;
+        }
+        return modified;
+    }
+
+    static final class ActionSnapshot {
+        final Map<String, PendingChange> changes;
+        final Map<String, List<ScriptVersion>> history;
+        final int maxVersions;
+        final long maxTotalChars;
+        final int retentionDays;
+
+        ActionSnapshot(Map<String, PendingChange> changes, Map<String, List<ScriptVersion>> history,
+                       int maxVersions, long maxTotalChars, int retentionDays) {
+            this.changes = changes;
+            this.history = history;
+            this.maxVersions = maxVersions;
+            this.maxTotalChars = maxTotalChars;
+            this.retentionDays = retentionDays;
+        }
+    }
+
+    synchronized ActionSnapshot captureState() {
+        Map<String, PendingChange> changesCopy = new LinkedHashMap<>();
+        for (Map.Entry<String, PendingChange> e : changes.entrySet()) {
+            changesCopy.put(e.getKey(), copyChange(e.getValue()));
+        }
+        Map<String, List<ScriptVersion>> historyCopy = new LinkedHashMap<>();
+        for (Map.Entry<String, List<ScriptVersion>> e : history.entrySet()) {
+            List<ScriptVersion> list = new ArrayList<>();
+            for (ScriptVersion v : e.getValue()) {
+                list.add(copyVersion(v));
+            }
+            historyCopy.put(e.getKey(), list);
+        }
+        return new ActionSnapshot(changesCopy, historyCopy,
+                historyMaxVersionsPerJob, historyMaxTotalChars, historyRetentionDays);
+    }
+
+    synchronized void restoreState(ActionSnapshot snap) {
+        changes = new LinkedHashMap<>();
+        for (Map.Entry<String, PendingChange> e : snap.changes.entrySet()) {
+            changes.put(e.getKey(), copyChange(e.getValue()));
+        }
+        history = new LinkedHashMap<>();
+        for (Map.Entry<String, List<ScriptVersion>> e : snap.history.entrySet()) {
+            List<ScriptVersion> list = new ArrayList<>();
+            for (ScriptVersion v : e.getValue()) {
+                list.add(copyVersion(v));
+            }
+            history.put(e.getKey(), list);
+        }
+        historyMaxVersionsPerJob = snap.maxVersions;
+        historyMaxTotalChars = snap.maxTotalChars;
+        historyRetentionDays = snap.retentionDays;
+    }
+
+    private static PendingChange copyChange(PendingChange c) {
+        if (c == null) {
+            return null;
+        }
+        PendingChange x = new PendingChange();
+        x.setId(c.getId());
+        x.setJobFullName(c.getJobFullName());
+        x.setLocalPath(c.getLocalPath());
+        x.setBaseHash(c.getBaseHash());
+        x.setProposedHash(c.getProposedHash());
+        x.setOldScript(c.getOldScript());
+        x.setProposedScript(c.getProposedScript());
+        x.setStatus(c.getStatus());
+        x.setReportedAt(c.getReportedAt());
+        x.setUpdatedAt(c.getUpdatedAt());
+        x.setReportedBy(c.getReportedBy());
+        x.setNote(c.getNote());
+        return x;
+    }
+
+    private static ScriptVersion copyVersion(ScriptVersion v) {
+        if (v == null) {
+            return null;
+        }
+        ScriptVersion x = new ScriptVersion();
+        x.setId(v.getId());
+        x.setJobFullName(v.getJobFullName());
+        x.setRevision(v.getRevision());
+        x.setScript(v.getScript());
+        x.setScriptHash(v.getScriptHash());
+        x.setTimestamp(v.getTimestamp());
+        x.setActor(v.getActor());
+        x.setSource(v.getSource());
+        x.setValidationSkipped(v.isValidationSkipped());
+        x.setRollbackOfVersionId(v.getRollbackOfVersionId());
+        return x;
     }
 
     public static boolean isActionable(PendingChange c) {
