@@ -174,6 +174,63 @@ public final class SyncService {
         return null;
     }
 
+    private static JSONObject validationFailure(ScriptValidator.Result result) {
+        return new JSONObject()
+                .element("status", "VALIDATION_FAILED")
+                .element("message", "script validation failed: " + result.summary())
+                .element("errors", result.errorsJson())
+                .element("validationSkipped", false);
+    }
+
+    /** Returns null when validation passes or is skipped; otherwise a VALIDATION_FAILED response. */
+    private static JSONObject validateScriptOrFail(String script, boolean skipValidation) {
+        if (skipValidation) {
+            return null;
+        }
+        ScriptValidator.Result result = ScriptValidator.validate(script);
+        return result.isValid() ? null : validationFailure(result);
+    }
+
+    /** Records the original Jenkins script once per job with the fixed system actor. */
+    private static boolean ensureBaselineNoSave(PluginImpl store, String jobFullName, String script) {
+        if (store == null || script == null || !store.listHistory(jobFullName).isEmpty()) {
+            return false;
+        }
+        ScriptVersion version = new ScriptVersion(
+                jobFullName, 1L, script, "system", "baseline", false, null);
+        store.addHistoryVersionNoSave(version);
+        store.pruneHistoryNoSave(version.getId(), System.currentTimeMillis());
+        return true;
+    }
+
+    /** Appends one applied version and prunes with the new version protected. */
+    private static ScriptVersion appendVersionNoSave(PluginImpl store, String jobFullName, String script,
+                                                      String actor, String source, boolean validationSkipped,
+                                                      String rollbackOfVersionId) {
+        long nextRevision = 1L;
+        for (ScriptVersion existing : store.listHistory(jobFullName)) {
+            nextRevision = Math.max(nextRevision, existing.getRevision() + 1L);
+        }
+        ScriptVersion version = new ScriptVersion(jobFullName, nextRevision, script, actor, source,
+                validationSkipped, rollbackOfVersionId);
+        store.addHistoryVersionNoSave(version);
+        store.pruneHistoryNoSave(version.getId(), System.currentTimeMillis());
+        return version;
+    }
+
+    /** Best-effort job restore after a store save failure. */
+    private static void rollbackJobScriptBestEffort(WorkflowJob job, String previousScript) {
+        if (job == null || previousScript == null) {
+            return;
+        }
+        try {
+            applyScript(job, previousScript);
+        } catch (IOException e) {
+            LOGGER.warning(() -> "Script Sync: failed to roll back job " + job.getFullName()
+                    + " after persistence failure: " + e.getMessage());
+        }
+    }
+
     /**
      * Admin-only wrapper kept for existing callers and tests.
      */
@@ -251,9 +308,11 @@ public final class SyncService {
         if (store == null) {
             return result.element("status", "ERROR").element("message", "plugin not ready");
         }
+        boolean baselineNeeded = store.listHistory(job.getFullName()).isEmpty();
         String currentHash = scriptHash(current);
         String proposedHash = scriptHash(proposedScript);
         if (currentHash.equals(proposedHash)) {
+            PluginImpl.ActionSnapshot snapshot = store.captureState();
             boolean modified = false;
             for (PendingChange c : store.listForJob(job.getFullName())) {
                 if (PluginImpl.isActionable(c) && proposedHash.equals(c.getProposedHash())) {
@@ -262,10 +321,15 @@ public final class SyncService {
                     modified = true;
                 }
             }
+            if (baselineNeeded) {
+                ensureBaselineNoSave(store, job.getFullName(), current);
+                modified = true;
+            }
             if (modified) {
                 try {
                     store.save();
                 } catch (IOException e) {
+                    store.restoreState(snapshot);
                     return result.element("status", "ERROR")
                             .element("message", "failed to persist state: " + e.getMessage());
                 }
@@ -290,6 +354,17 @@ public final class SyncService {
             // Another reporter already proposed this exact script. Keep that
             // entry and its attribution untouched: only its original reporter
             // may refresh it. Return the existing pending change as-is.
+            if (baselineNeeded) {
+                PluginImpl.ActionSnapshot snapshot = store.captureState();
+                ensureBaselineNoSave(store, job.getFullName(), current);
+                try {
+                    store.save();
+                } catch (IOException e) {
+                    store.restoreState(snapshot);
+                    return result.element("status", "ERROR")
+                            .element("message", "failed to persist state: " + e.getMessage());
+                }
+            }
             JSONArray diff = toJsonLines(DiffService.unifiedDiff(current, proposedScript, 3));
             return result.element("status", "REPORTED").element("id", foreign.getId())
                     .element("jobFullName", job.getFullName()).element("created", false)
@@ -299,16 +374,19 @@ public final class SyncService {
         }
         boolean created = change == null;
         boolean rebased = false;
+        PluginImpl.ActionSnapshot snapshot = store.captureState();
         store.pruneOldEntries(TERMINAL_RETENTION_MS);
         store.trimTerminalToSize(MAX_TRACKED_CHANGES - (created ? 1 : 0));
         if (created) {
             if (store.size() >= MAX_TRACKED_CHANGES) {
+                store.restoreState(snapshot);
                 return result.element("status", "LIMIT_REACHED")
                         .element("message", "too many tracked changes (limit " + MAX_TRACKED_CHANGES
                                 + "); resolve or dismiss pending changes first");
             }
             long addedChars = (long) current.length() + (long) proposedScript.length();
             if (store.totalScriptChars() + addedChars > MAX_TOTAL_SCRIPT_CHARS) {
+                store.restoreState(snapshot);
                 return result.element("status", "TOO_LARGE")
                         .element("message", "stored script snapshots exceed the plugin storage limit");
             }
@@ -328,6 +406,7 @@ public final class SyncService {
             }
             long addedChars = (long) current.length() + (long) proposedScript.length();
             if (store.totalScriptChars() - oldChars + addedChars > totalScriptLimit) {
+                store.restoreState(snapshot);
                 return result.element("status", "TOO_LARGE")
                         .element("message", "stored script snapshots exceed the plugin storage limit");
             }
@@ -342,12 +421,13 @@ public final class SyncService {
             change.setStatus(ChangeStatus.PENDING);
         }
         store.putNoSave(change);
+        if (baselineNeeded) {
+            ensureBaselineNoSave(store, job.getFullName(), current);
+        }
         try {
             store.save();
         } catch (IOException e) {
-            if (created) {
-                store.removeNoSave(change.getId());
-            }
+            store.restoreState(snapshot);
             return result.element("status", "ERROR")
                     .element("message", "failed to persist state: " + e.getMessage());
         }
@@ -365,6 +445,12 @@ public final class SyncService {
     /** Applies a pending change after verifying the Jenkins script is still at the reported base revision. */
     public static JSONObject push(String changeId) {
         checkAdminPermission();
+        return push(changeId, false);
+    }
+
+    public static JSONObject push(String changeId, boolean skipValidation) {
+        checkAdminPermission();
+        String actorId = currentUserId();
         synchronized (MUTATION_LOCK) {
             JSONObject result = new JSONObject();
             PluginImpl store = PluginImpl.get();
@@ -386,6 +472,7 @@ public final class SyncService {
                 return result.element("status", "UNSUPPORTED").element("message", "job script is not inline");
             }
             String currentHash = scriptHash(current);
+            PluginImpl.ActionSnapshot snapshot = store.captureState();
             if (!currentHash.equals(change.getBaseHash())) {
                 change.setOldScript(current);
                 change.setBaseHash(currentHash);
@@ -394,6 +481,7 @@ public final class SyncService {
                 try {
                     store.save();
                 } catch (IOException e) {
+                    store.restoreState(snapshot);
                     return result.element("status", "ERROR")
                             .element("message", "failed to persist state: " + e.getMessage());
                 }
@@ -402,34 +490,55 @@ public final class SyncService {
                         .element("message", "Jenkins-side script changed since the change was reported")
                         .element("unifiedDiff", diff);
             }
+            JSONObject validation = validateScriptOrFail(change.getProposedScript(), skipValidation);
+            if (validation != null) {
+                return validation.element("id", change.getId()).element("jobFullName", job.getFullName());
+            }
             String oldHash = change.getBaseHash();
             String newHash = change.getProposedHash();
+            String appliedScript = change.getProposedScript();
             try {
-                applyScript(job, change.getProposedScript());
+                applyScript(job, appliedScript);
             } catch (IOException e) {
+                rollbackJobScriptBestEffort(job, current);
                 return result.element("status", "ERROR").element("message", e.getMessage());
             }
             markTerminal(change, ChangeStatus.APPLIED);
             store.putNoSave(change);
+            reconcileAfterPush(store, job, newHash);
+            ensureBaselineNoSave(store, job.getFullName(), current);
+            ScriptVersion version = appendVersionNoSave(store, job.getFullName(), appliedScript,
+                    actorId, "push", skipValidation, null);
             try {
                 store.save();
             } catch (IOException e) {
+                store.restoreState(snapshot);
+                rollbackJobScriptBestEffort(job, current);
                 return result.element("status", "ERROR")
                         .element("message", "script applied but failed to persist state: " + e.getMessage());
             }
-            LOGGER.info(() -> "Script Sync: user=" + currentUserId() + " pushed change " + change.getId()
-                    + " to job " + job.getFullName() + " old=" + oldHash + " new=" + newHash);
-            return result.element("status", "APPLIED").element("jobFullName", job.getFullName());
+            LOGGER.info(() -> "Script Sync: user=" + actorId + " pushed change " + change.getId()
+                    + " to job " + job.getFullName() + " source=push old=" + oldHash + " new=" + newHash
+                    + " version=" + version.getId() + " validationSkipped=" + skipValidation);
+            return result.element("status", "APPLIED").element("jobFullName", job.getFullName())
+                    .element("historyVersionId", version.getId())
+                    .element("validationSkipped", skipValidation);
         }
     }
 
     /** Direct push: overwrites the Jenkins script with the given content (watcher two-way sync). */
     public static JSONObject pushScript(String jobFullName, String script) {
         checkAdminPermission();
+        return pushScript(jobFullName, script, false);
+    }
+
+    public static JSONObject pushScript(String jobFullName, String script, boolean skipValidation) {
+        checkAdminPermission();
         JSONObject invalid = validateJobAndScript(jobFullName, script);
         if (invalid != null) {
             return invalid;
         }
+        String actorId = currentUserId();
         synchronized (MUTATION_LOCK) {
             JSONObject result = new JSONObject();
             WorkflowJob job = findJob(jobFullName);
@@ -447,24 +556,39 @@ public final class SyncService {
             if (currentHash.equals(newHash)) {
                 return result.element("status", "UNCHANGED").element("jobFullName", job.getFullName());
             }
+            JSONObject validation = validateScriptOrFail(script, skipValidation);
+            if (validation != null) {
+                return validation.element("jobFullName", job.getFullName());
+            }
+            PluginImpl store = PluginImpl.get();
+            if (store == null) {
+                return result.element("status", "ERROR").element("message", "plugin not ready");
+            }
+            PluginImpl.ActionSnapshot snapshot = store.captureState();
             try {
                 applyScript(job, script);
             } catch (IOException e) {
+                rollbackJobScriptBestEffort(job, current);
                 return result.element("status", "ERROR").element("message", e.getMessage());
             }
-            PluginImpl store = PluginImpl.get();
-            boolean modified = reconcileAfterPush(store, job, newHash);
-            if (modified && store != null) {
-                try {
-                    store.save();
-                } catch (IOException e) {
-                    return result.element("status", "ERROR")
-                            .element("message", "script applied but failed to persist state: " + e.getMessage());
-                }
+            reconcileAfterPush(store, job, newHash);
+            ensureBaselineNoSave(store, job.getFullName(), current);
+            ScriptVersion version = appendVersionNoSave(store, job.getFullName(), script,
+                    actorId, "direct-push", skipValidation, null);
+            try {
+                store.save();
+            } catch (IOException e) {
+                store.restoreState(snapshot);
+                rollbackJobScriptBestEffort(job, current);
+                return result.element("status", "ERROR")
+                        .element("message", "script applied but failed to persist state: " + e.getMessage());
             }
-            LOGGER.info(() -> "Script Sync: user=" + currentUserId() + " direct-pushed job "
-                    + job.getFullName() + " old=" + currentHash + " new=" + newHash);
-            return result.element("status", "APPLIED").element("jobFullName", job.getFullName());
+            LOGGER.info(() -> "Script Sync: user=" + actorId + " direct-pushed job " + job.getFullName()
+                    + " source=direct-push old=" + currentHash + " new=" + newHash
+                    + " version=" + version.getId() + " validationSkipped=" + skipValidation);
+            return result.element("status", "APPLIED").element("jobFullName", job.getFullName())
+                    .element("historyVersionId", version.getId())
+                    .element("validationSkipped", skipValidation);
         }
     }
 
