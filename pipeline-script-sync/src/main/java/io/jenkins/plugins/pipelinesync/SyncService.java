@@ -343,6 +343,161 @@ public final class SyncService {
                 .element("message", message);
     }
 
+    /** Admin-only retained version metadata for one job (scripts omitted). */
+    public static JSONObject history(String jobFullName) {
+        checkAdminPermission();
+        if (jobFullName == null || jobFullName.trim().isEmpty()) {
+            return error("BAD_REQUEST", "job parameter is required");
+        }
+        String name = jobFullName.trim();
+        PluginImpl store = PluginImpl.get();
+        if (store == null) {
+            return error("ERROR", "plugin not ready");
+        }
+        Item item = Jenkins.get().getItemByFullName(name);
+        boolean jobExists = item != null;
+        List<ScriptVersion> versions = store.listHistory(name);
+        if (!jobExists && versions.isEmpty()) {
+            return error("NOT_FOUND", "no job or history named " + name);
+        }
+        String defType = item instanceof WorkflowJob ? definitionType((WorkflowJob) item)
+                : (item == null ? "missing" : "not-pipeline");
+        JSONArray arr = new JSONArray();
+        for (ScriptVersion v : versions) {
+            arr.add(new JSONObject()
+                    .element("id", v.getId())
+                    .element("revision", v.getRevision())
+                    .element("scriptHash", v.getScriptHash())
+                    .element("actor", v.getActor())
+                    .element("timestamp", v.getTimestamp())
+                    .element("source", v.getSource())
+                    .element("validationSkipped", v.isValidationSkipped())
+                    .element("rollbackOfVersionId", v.getRollbackOfVersionId() == null
+                            ? net.sf.json.JSONNull.getInstance() : v.getRollbackOfVersionId())
+                    .element("scriptChars", v.getScriptChars()));
+        }
+        return new JSONObject().element("jobFullName", name).element("jobExists", jobExists)
+                .element("definitionType", defType).element("versions", arr);
+    }
+
+    /** Applies a retained script version as a new history version, preserving sandbox. */
+    public static JSONObject rollback(String versionId, String jobFullName, boolean skipValidation) {
+        checkAdminPermission();
+        String actorId = currentUserId();
+        synchronized (MUTATION_LOCK) {
+            JSONObject result = new JSONObject();
+            PluginImpl store = PluginImpl.get();
+            ScriptVersion target = store == null ? null : store.findHistoryVersion(versionId);
+            if (target == null) {
+                return error("NOT_FOUND", "unknown or pruned history version " + versionId);
+            }
+            if (jobFullName != null && !jobFullName.trim().isEmpty()
+                    && !jobFullName.trim().equals(target.getJobFullName())) {
+                return error("NOT_FOUND", "history version does not belong to job " + jobFullName);
+            }
+            WorkflowJob job = findJob(target.getJobFullName());
+            if (job == null) {
+                return result.element("status", "JOB_NOT_FOUND")
+                        .element("message", "job no longer exists: " + target.getJobFullName());
+            }
+            String current = currentScript(job);
+            if (current == null) {
+                return result.element("status", "UNSUPPORTED")
+                        .element("message", "job script is not inline (definitionType=" + definitionType(job) + ")");
+            }
+            String oldHash = scriptHash(current);
+            if (oldHash.equals(target.getScriptHash())) {
+                return result.element("status", "UNCHANGED").element("jobFullName", job.getFullName())
+                        .element("rolledBackTo", target.getId());
+            }
+            JSONObject validation = validateScriptOrFail(target.getScript(), skipValidation);
+            if (validation != null) {
+                return validation.element("jobFullName", job.getFullName());
+            }
+            PluginImpl.ActionSnapshot snapshot = store.captureState();
+            try {
+                applyScript(job, target.getScript());
+            } catch (IOException e) {
+                rollbackJobScriptBestEffort(job, current);
+                return result.element("status", "ERROR").element("message", e.getMessage());
+            }
+            reconcileAfterPush(store, job, target.getScriptHash());
+            ensureBaselineNoSave(store, job.getFullName(), current);
+            ScriptVersion created = appendVersionNoSave(store, job.getFullName(), target.getScript(),
+                    actorId, "rollback", skipValidation, target.getId());
+            try {
+                store.save();
+            } catch (IOException e) {
+                store.restoreState(snapshot);
+                rollbackJobScriptBestEffort(job, current);
+                return result.element("status", "ERROR")
+                        .element("message", "rollback applied but failed to persist state: " + e.getMessage());
+            }
+            LOGGER.info(() -> "Script Sync: user=" + actorId + " rolled back job " + job.getFullName()
+                    + " source=rollback old=" + oldHash + " new=" + target.getScriptHash()
+                    + " targetVersion=" + target.getId() + " version=" + created.getId()
+                    + " validationSkipped=" + skipValidation);
+            return result.element("status", "APPLIED").element("jobFullName", job.getFullName())
+                    .element("historyVersionId", created.getId())
+                    .element("newHash", target.getScriptHash())
+                    .element("rolledBackTo", target.getId())
+                    .element("validationSkipped", skipValidation);
+        }
+    }
+
+    /** Admin-only update of history retention limits; prunes existing history immediately. */
+    public static JSONObject updateHistorySettings(String maxVersionsRaw, String maxTotalCharsRaw,
+                                                    String retentionDaysRaw) {
+        checkAdminPermission();
+        synchronized (MUTATION_LOCK) {
+            int maxVersions;
+            long maxTotalChars;
+            int retentionDays;
+            try {
+                maxVersions = Integer.parseInt(maxVersionsRaw == null ? "" : maxVersionsRaw.trim());
+                maxTotalChars = Long.parseLong(maxTotalCharsRaw == null ? "" : maxTotalCharsRaw.trim());
+                retentionDays = Integer.parseInt(retentionDaysRaw == null ? "" : retentionDaysRaw.trim());
+            } catch (NumberFormatException e) {
+                return error("BAD_REQUEST", "history limits must be integers");
+            }
+            if (maxVersions < PluginImpl.MIN_HISTORY_MAX_VERSIONS_PER_JOB
+                    || maxVersions > PluginImpl.MAX_HISTORY_MAX_VERSIONS_PER_JOB) {
+                return error("BAD_REQUEST", "historyMaxVersionsPerJob must be between "
+                        + PluginImpl.MIN_HISTORY_MAX_VERSIONS_PER_JOB + " and "
+                        + PluginImpl.MAX_HISTORY_MAX_VERSIONS_PER_JOB);
+            }
+            if (maxTotalChars < PluginImpl.MIN_HISTORY_MAX_TOTAL_CHARS
+                    || maxTotalChars > PluginImpl.MAX_HISTORY_MAX_TOTAL_CHARS) {
+                return error("BAD_REQUEST", "historyMaxTotalChars must be between "
+                        + PluginImpl.MIN_HISTORY_MAX_TOTAL_CHARS + " and "
+                        + PluginImpl.MAX_HISTORY_MAX_TOTAL_CHARS);
+            }
+            if (retentionDays < PluginImpl.MIN_HISTORY_RETENTION_DAYS
+                    || retentionDays > PluginImpl.MAX_HISTORY_RETENTION_DAYS) {
+                return error("BAD_REQUEST", "historyRetentionDays must be between "
+                        + PluginImpl.MIN_HISTORY_RETENTION_DAYS + " and "
+                        + PluginImpl.MAX_HISTORY_RETENTION_DAYS);
+            }
+            PluginImpl store = PluginImpl.get();
+            if (store == null) {
+                return error("ERROR", "plugin not ready");
+            }
+            PluginImpl.ActionSnapshot snapshot = store.captureState();
+            store.setHistoryLimitsNoSave(maxVersions, maxTotalChars, retentionDays);
+            store.pruneHistoryNoSave(null, System.currentTimeMillis());
+            try {
+                store.save();
+            } catch (IOException e) {
+                store.restoreState(snapshot);
+                return error("ERROR", "failed to persist history settings: " + e.getMessage());
+            }
+            return new JSONObject().element("status", "OK")
+                    .element("historyMaxVersionsPerJob", maxVersions)
+                    .element("historyMaxTotalChars", maxTotalChars)
+                    .element("historyRetentionDays", retentionDays);
+        }
+    }
+
     public static JSONObject describeJob(WorkflowJob job) {
         String script = currentScript(job);
         PluginImpl store = PluginImpl.get();

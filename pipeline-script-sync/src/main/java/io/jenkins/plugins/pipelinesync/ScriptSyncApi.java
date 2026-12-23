@@ -221,6 +221,41 @@ public class ScriptSyncApi implements UnprotectedRootAction {
         respondJson(rsp, statusCodeFor(result), result);
     }
 
+    /** GET /script-sync-api/history?job=... — retained version metadata (admin only). */
+    public void doHistory(StaplerRequest req, StaplerResponse rsp) throws IOException {
+        SyncActor actor = resolveActor(req, rsp);
+        if (actor == null) {
+            return;
+        }
+        if (!requireAdmin(actor, rsp)) {
+            return;
+        }
+        JSONObject result = SyncService.history(req.getParameter("job"));
+        respondJson(rsp, statusCodeFor(result), result);
+    }
+
+    /** POST /script-sync-api/rollback — apply a retained version as a new version (admin only). */
+    @POST
+    public void doRollback(StaplerRequest req, StaplerResponse rsp) throws IOException {
+        SyncActor actor = resolveActor(req, rsp);
+        if (actor == null) {
+            return;
+        }
+        if (!requireAdmin(actor, rsp)) {
+            return;
+        }
+        JSONObject body;
+        try {
+            body = readJson(req);
+        } catch (ApiException e) {
+            respondError(rsp, e.status, e.code, e.getMessage());
+            return;
+        }
+        JSONObject result = SyncService.rollback(p(body, "versionId"), p(body, "jobFullName"),
+                isSkipValidation(req));
+        respondJson(rsp, statusCodeFor(result), result);
+    }
+
     private static boolean isSkipValidation(StaplerRequest req) {
         String value = req.getParameter("skipValidation");
         return value != null && "true".equalsIgnoreCase(value.trim());
