@@ -112,6 +112,33 @@ public class ScriptSyncApi implements UnprotectedRootAction {
         respondJson(rsp, 200, SyncService.describeJob(job));
     }
 
+    /** GET /script-sync-api/export — paged inline pipeline script export (admin only). */
+    public void doExport(StaplerRequest req, StaplerResponse rsp) throws IOException {
+        SyncActor actor = resolveActor(req, rsp);
+        if (actor == null) {
+            return;
+        }
+        if (!requireAdmin(actor, rsp)) {
+            return;
+        }
+        int limit = 25;
+        String rawLimit = req.getParameter("limit");
+        if (rawLimit != null && !rawLimit.trim().isEmpty()) {
+            try {
+                limit = Integer.parseInt(rawLimit.trim());
+            } catch (NumberFormatException e) {
+                respondError(rsp, 400, "BAD_REQUEST", "limit must be an integer between 1 and 100");
+                return;
+            }
+            if (limit < 1 || limit > 100) {
+                respondError(rsp, 400, "BAD_REQUEST", "limit must be between 1 and 100");
+                return;
+            }
+        }
+        JSONObject result = SyncService.export(req.getParameter("cursor"), limit);
+        respondJson(rsp, statusCodeFor(result), result);
+    }
+
     /** POST /script-sync-api/report — record a local change. */
     @POST
     public void doReport(StaplerRequest req, StaplerResponse rsp) throws IOException {
@@ -202,8 +229,7 @@ public class ScriptSyncApi implements UnprotectedRootAction {
         if ("TOO_MANY_ATTEMPTS".equals(result.optString("status"))) {
             rsp.setHeader("Retry-After", String.valueOf(result.optLong("retryAfterSeconds", 60L)));
         }
-        int status = "ERROR".equals(result.optString("status")) ? 500 : statusCodeFor(result);
-        respondJson(rsp, status, result);
+        respondJson(rsp, statusCodeFor(result), result);
     }
 
     /** POST /script-sync-api/revoke — admin-only device revocation. */
@@ -224,11 +250,7 @@ public class ScriptSyncApi implements UnprotectedRootAction {
             return;
         }
         JSONObject result = SyncAuthService.revoke(stringField(body, "deviceId"), SyncService.currentUserId());
-        int status = statusCodeFor(result);
-        if ("ERROR".equals(result.optString("status"))) {
-            status = 500;
-        }
-        respondJson(rsp, status, result);
+        respondJson(rsp, statusCodeFor(result), result);
     }
 
     /** Device actors get 403 FORBIDDEN with an explanatory message. */
@@ -271,7 +293,7 @@ public class ScriptSyncApi implements UnprotectedRootAction {
         return null;
     }
 
-    private static int statusCodeFor(JSONObject result) {
+    static int statusCodeFor(JSONObject result) {
         switch (result.optString("status")) {
             case "JOB_NOT_FOUND":
             case "NOT_FOUND":
@@ -291,9 +313,12 @@ public class ScriptSyncApi implements UnprotectedRootAction {
                 return 403;
             case "TOO_MANY_ATTEMPTS":
                 return 429;
+            case "VALIDATION_FAILED":
+                return 422;
             case "BAD_REQUEST":
-            case "ERROR":
                 return 400;
+            case "ERROR":
+                return 500;
             default:
                 return 200;
         }

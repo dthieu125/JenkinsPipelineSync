@@ -7,6 +7,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Comparator;
 import java.util.List;
 import java.util.logging.Logger;
 import jenkins.model.Jenkins;
@@ -112,6 +115,68 @@ public final class SyncService {
     public static boolean isSandbox(WorkflowJob job) {
         FlowDefinition def = job.getDefinition();
         return def instanceof CpsFlowDefinition ? ((CpsFlowDefinition) def).isSandbox() : true;
+    }
+
+    /** Admin-only paged export of inline pipeline scripts, ordered by job full name. */
+    public static JSONObject export(String cursor, int limit) {
+        checkAdminPermission();
+        if (limit < 1 || limit > 100) {
+            return error("BAD_REQUEST", "limit must be between 1 and 100");
+        }
+        String after = null;
+        if (cursor != null && !cursor.isEmpty()) {
+            try {
+                byte[] decoded = Base64.getUrlDecoder().decode(cursor);
+                after = new String(decoded, StandardCharsets.UTF_8);
+                if (after.isEmpty()) {
+                    return error("BAD_REQUEST", "invalid cursor");
+                }
+            } catch (IllegalArgumentException e) {
+                return error("BAD_REQUEST", "invalid cursor");
+            }
+        }
+        List<WorkflowJob> all = new ArrayList<>(Jenkins.get().getAllItems(WorkflowJob.class));
+        all.sort(Comparator.comparing(WorkflowJob::getFullName));
+        List<WorkflowJob> inline = new ArrayList<>();
+        JSONArray unsupported = new JSONArray();
+        for (WorkflowJob job : all) {
+            if (currentScript(job) == null) {
+                unsupported.add(new JSONObject()
+                        .element("jobFullName", job.getFullName())
+                        .element("definitionType", definitionType(job)));
+            } else {
+                inline.add(job);
+            }
+        }
+        JSONArray jobs = new JSONArray();
+        boolean more = false;
+        for (WorkflowJob job : inline) {
+            if (after != null && job.getFullName().compareTo(after) <= 0) {
+                continue;
+            }
+            if (jobs.size() >= limit) {
+                more = true;
+                break;
+            }
+            String script = currentScript(job);
+            jobs.add(new JSONObject()
+                    .element("jobFullName", job.getFullName())
+                    .element("url", rootUrl() + job.getUrl())
+                    .element("sandbox", isSandbox(job))
+                    .element("scriptHash", scriptHash(script))
+                    .element("script", script));
+        }
+        String nextCursor = null;
+        if (more && jobs.size() > 0) {
+            String last = jobs.getJSONObject(jobs.size() - 1).getString("jobFullName");
+            nextCursor = Base64.getUrlEncoder().withoutPadding()
+                    .encodeToString(last.getBytes(StandardCharsets.UTF_8));
+        }
+        return new JSONObject()
+                .element("jobs", jobs)
+                .element("nextCursor", nextCursor == null ? net.sf.json.JSONNull.getInstance() : nextCursor)
+                .element("totalInline", inline.size())
+                .element("unsupported", unsupported);
     }
 
     public static JSONObject describeJob(WorkflowJob job) {
