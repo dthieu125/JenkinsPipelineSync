@@ -51,7 +51,7 @@
     <dependency>
       <groupId>org.jenkins-ci.plugins.workflow</groupId>
       <artifactId>workflow-cps</artifactId>
-      <version>4011.v91e9951fa_d5b_</version>
+      <version>4018.vf02e01888da_f</version>
     </dependency>
     <!-- Pinned transitive versions (highest across workflow-job / workflow-cps)
          so that the enforcer's dependency-conflict rule passes. -->
@@ -68,7 +68,7 @@
     <dependency>
       <groupId>org.jenkins-ci.plugins.workflow</groupId>
       <artifactId>workflow-support</artifactId>
-      <version>944.v5a_859593b_98a_</version>
+      <version>946.v2a_79d8a_4b_e14</version>
     </dependency>
     <dependency>
       <groupId>org.jenkins-ci.plugins</groupId>
@@ -78,7 +78,7 @@
     <dependency>
       <groupId>org.jenkins-ci.plugins</groupId>
       <artifactId>scm-api</artifactId>
-      <version>698.v8e3b_c788f0a_6</version>
+      <version>703.v72ff4b_259600</version>
     </dependency>
     <dependency>
       <groupId>org.jenkins-ci.plugins</groupId>
@@ -100,6 +100,12 @@
     <dependency>
       <groupId>org.jenkins-ci.main</groupId>
       <artifactId>jenkins-test-harness</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.jenkinsci.plugins</groupId>
+      <artifactId>pipeline-model-definition</artifactId>
+      <version>2.2255.v56a_15e805f12</version>
       <scope>test</scope>
     </dependency>
   </dependencies>
