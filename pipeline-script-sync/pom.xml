@@ -108,6 +108,18 @@
       <version>2.2255.v56a_15e805f12</version>
       <scope>test</scope>
     </dependency>
+    <dependency>
+      <groupId>org.jenkins-ci.plugins</groupId>
+      <artifactId>cloudbees-folder</artifactId>
+      <version>6.976.v4dc79fb_c458d</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.jenkins-ci.plugins</groupId>
+      <artifactId>branch-api</artifactId>
+      <version>2.1206.vd9f35001c95c</version>
+      <scope>test</scope>
+    </dependency>
   </dependencies>
 
   <repositories>
