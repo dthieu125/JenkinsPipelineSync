@@ -1,5 +1,8 @@
 package io.jenkins.plugins.pipelinesync;
 
+import hudson.model.Descriptor;
+import hudson.model.Item;
+import hudson.model.TopLevelItemDescriptor;
 import hudson.model.User;
 import hudson.security.ACL;
 import hudson.security.ACLContext;
@@ -13,6 +16,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.logging.Logger;
 import jenkins.model.Jenkins;
+import jenkins.model.ModifiableTopLevelItemGroup;
 import net.sf.json.JSONArray;
 import net.sf.json.JSONObject;
 import org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition;
@@ -177,6 +181,166 @@ public final class SyncService {
                 .element("nextCursor", nextCursor == null ? net.sf.json.JSONNull.getInstance() : nextCursor)
                 .element("totalInline", inline.size())
                 .element("unsupported", unsupported);
+    }
+
+    /** Admin-only import of one inline job script, optionally creating missing jobs under existing folders. */
+    public static JSONObject importScript(String jobFullName, String script, boolean createMissing,
+                                          boolean dryRun, boolean skipValidation) {
+        checkAdminPermission();
+        JSONObject invalid = validateJobAndScript(jobFullName, script);
+        if (invalid != null) {
+            return invalid;
+        }
+        String actorId = currentUserId();
+        String name = jobFullName.trim();
+        synchronized (MUTATION_LOCK) {
+            PluginImpl store = PluginImpl.get();
+            if (store == null) {
+                return error("ERROR", "plugin not ready");
+            }
+            Item existing = Jenkins.get().getItemByFullName(name);
+            if (existing != null) {
+                if (!(existing instanceof WorkflowJob)) {
+                    return unsupported(name, createMissing ? "job-exists-not-pipeline" : "not-pipeline",
+                            "target exists and is not a pipeline job");
+                }
+                WorkflowJob job = (WorkflowJob) existing;
+                String current = currentScript(job);
+                if (current == null) {
+                    return unsupported(name, "non-inline",
+                            "job script is not inline (definitionType=" + definitionType(job) + ")");
+                }
+                String oldHash = scriptHash(current);
+                String newHash = scriptHash(script);
+                boolean sandbox = isSandbox(job);
+                JSONObject base = new JSONObject().element("jobFullName", job.getFullName());
+                if (oldHash.equals(newHash)) {
+                    if (dryRun) {
+                        return base.element("status", "DRY_RUN").element("action", "unchanged")
+                                .element("oldHash", oldHash).element("newHash", newHash)
+                                .element("sandbox", sandbox).element("validationSkipped", false);
+                    }
+                    return base.element("status", "UNCHANGED").element("action", "unchanged")
+                            .element("oldHash", oldHash).element("newHash", newHash)
+                            .element("sandbox", sandbox).element("validationSkipped", false);
+                }
+                JSONObject validation = validateScriptOrFail(script, skipValidation);
+                if (validation != null) {
+                    return validation.element("jobFullName", job.getFullName());
+                }
+                if (dryRun) {
+                    return base.element("status", "DRY_RUN").element("action", "update")
+                            .element("oldHash", oldHash).element("newHash", newHash)
+                            .element("sandbox", sandbox).element("validationSkipped", skipValidation);
+                }
+                PluginImpl.ActionSnapshot snapshot = store.captureState();
+                try {
+                    applyScript(job, script);
+                } catch (IOException e) {
+                    rollbackJobScriptBestEffort(job, current);
+                    return error("ERROR", e.getMessage());
+                }
+                reconcileAfterPush(store, job, newHash);
+                ensureBaselineNoSave(store, job.getFullName(), current);
+                ScriptVersion version = appendVersionNoSave(store, job.getFullName(), script,
+                        actorId, "import", skipValidation, null);
+                try {
+                    store.save();
+                } catch (IOException e) {
+                    store.restoreState(snapshot);
+                    rollbackJobScriptBestEffort(job, current);
+                    return error("ERROR", "script imported but failed to persist state: " + e.getMessage());
+                }
+                LOGGER.info(() -> "Script Sync: user=" + actorId + " imported update for job "
+                        + job.getFullName() + " source=import old=" + oldHash + " new=" + newHash
+                        + " version=" + version.getId() + " validationSkipped=" + skipValidation);
+                return base.element("status", "APPLIED").element("action", "updated")
+                        .element("oldHash", oldHash).element("newHash", newHash).element("sandbox", sandbox)
+                        .element("validationSkipped", skipValidation).element("historyVersionId", version.getId());
+            }
+            if (!createMissing) {
+                JSONObject result = new JSONObject().element("jobFullName", name)
+                        .element("reason", "job-not-found");
+                if (dryRun) {
+                    return result.element("status", "DRY_RUN").element("action", "skip")
+                            .element("validationSkipped", false);
+                }
+                return result.element("status", "SKIPPED");
+            }
+            String parentName = name.contains("/") ? name.substring(0, name.lastIndexOf('/')) : "";
+            String leaf = name.contains("/") ? name.substring(name.lastIndexOf('/') + 1) : name;
+            Object parentItem = parentName.isEmpty() ? Jenkins.get()
+                    : Jenkins.get().getItemByFullName(parentName);
+            if (parentItem == null) {
+                return unsupported(name, "parent-folder-not-found", "parent folder does not exist: " + parentName);
+            }
+            if (!(parentItem instanceof ModifiableTopLevelItemGroup)) {
+                return unsupported(name, "parent-folder-not-modifiable", "parent is not a modifiable folder");
+            }
+            if (leaf.isEmpty() || leaf.equals(".") || leaf.equals("..")) {
+                return error("BAD_REQUEST", "invalid job leaf name");
+            }
+            JSONObject validation = validateScriptOrFail(script, skipValidation);
+            if (validation != null) {
+                return validation.element("jobFullName", name);
+            }
+            if (dryRun) {
+                return new JSONObject().element("status", "DRY_RUN").element("action", "create")
+                        .element("jobFullName", name).element("newHash", scriptHash(script))
+                        .element("sandbox", true).element("validationSkipped", skipValidation);
+            }
+            ModifiableTopLevelItemGroup parentGroup = (ModifiableTopLevelItemGroup) parentItem;
+            TopLevelItemDescriptor descriptor = Jenkins.get().getDescriptorByType(WorkflowJob.DescriptorImpl.class);
+            if (descriptor == null) {
+                return error("ERROR", "WorkflowJob descriptor unavailable");
+            }
+            PluginImpl.ActionSnapshot snapshot = store.captureState();
+            WorkflowJob created = null;
+            try {
+                created = (WorkflowJob) parentGroup.createProject(descriptor, leaf, true);
+                created.setDefinition(new CpsFlowDefinition(script, true));
+                created.save();
+            } catch (IOException | Descriptor.FormException | RuntimeException e) {
+                if (created != null) {
+                    try {
+                        created.delete();
+                    } catch (IOException | InterruptedException ignored) {
+                        LOGGER.warning(() -> "Script Sync: failed to delete new job after create error");
+                    }
+                }
+                return error("ERROR", "failed to create job: " + e.getMessage());
+            }
+            String newHash = scriptHash(script);
+            String createdName = created.getFullName();
+            reconcileAfterPush(store, created, newHash);
+            ScriptVersion version = appendVersionNoSave(store, createdName, script,
+                    actorId, "import", skipValidation, null);
+            try {
+                store.save();
+            } catch (IOException e) {
+                store.restoreState(snapshot);
+                try {
+                    created.delete();
+                } catch (IOException | InterruptedException ignored) {
+                    LOGGER.warning(() -> "Script Sync: failed to delete new job after persistence failure");
+                }
+                return error("ERROR", "job created but failed to persist state: " + e.getMessage());
+            }
+            LOGGER.info(() -> "Script Sync: user=" + actorId + " imported new job " + createdName
+                    + " source=import new=" + newHash + " version=" + version.getId()
+                    + " validationSkipped=" + skipValidation);
+            return new JSONObject().element("status", "APPLIED").element("action", "created")
+                    .element("jobFullName", createdName).element("newHash", newHash)
+                    .element("sandbox", true).element("validationSkipped", skipValidation)
+                    .element("historyVersionId", version.getId());
+        }
+    }
+
+    private static JSONObject unsupported(String jobFullName, String reason, String message) {
+        return new JSONObject().element("status", "UNSUPPORTED")
+                .element("jobFullName", jobFullName)
+                .element("reason", reason)
+                .element("message", message);
     }
 
     public static JSONObject describeJob(WorkflowJob job) {

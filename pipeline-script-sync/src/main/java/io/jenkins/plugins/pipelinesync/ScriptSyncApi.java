@@ -181,12 +181,69 @@ public class ScriptSyncApi implements UnprotectedRootAction {
         }
         String id = p(body, "id");
         JSONObject result;
+        boolean skipValidation = isSkipValidation(req);
         if (id != null && !id.isEmpty()) {
-            result = SyncService.push(id);
+            result = SyncService.push(id, skipValidation);
         } else {
-            result = SyncService.pushScript(p(body, "jobFullName"), p(body, "script"));
+            result = SyncService.pushScript(p(body, "jobFullName"), p(body, "script"), skipValidation);
         }
         respondJson(rsp, statusCodeFor(result), result);
+    }
+
+    /** POST /script-sync-api/import — import one inline job script (admin only). */
+    @POST
+    public void doImport(StaplerRequest req, StaplerResponse rsp) throws IOException {
+        SyncActor actor = resolveActor(req, rsp);
+        if (actor == null) {
+            return;
+        }
+        if (!requireAdmin(actor, rsp)) {
+            return;
+        }
+        JSONObject body;
+        try {
+            body = readJson(req);
+        } catch (ApiException e) {
+            respondError(rsp, e.status, e.code, e.getMessage());
+            return;
+        }
+        boolean createMissing;
+        boolean dryRun;
+        try {
+            createMissing = booleanField(body, "createMissing", false);
+            dryRun = booleanField(body, "dryRun", false);
+        } catch (ApiException e) {
+            respondError(rsp, e.status, e.code, e.getMessage());
+            return;
+        }
+        JSONObject result = SyncService.importScript(
+                p(body, "jobFullName"), p(body, "script"), createMissing, dryRun, isSkipValidation(req));
+        respondJson(rsp, statusCodeFor(result), result);
+    }
+
+    private static boolean isSkipValidation(StaplerRequest req) {
+        String value = req.getParameter("skipValidation");
+        return value != null && "true".equalsIgnoreCase(value.trim());
+    }
+
+    private static boolean booleanField(JSONObject body, String key, boolean defaultValue) throws ApiException {
+        if (body == null || !body.has(key) || body.get(key) == null) {
+            return defaultValue;
+        }
+        Object value = body.get(key);
+        if (value instanceof Boolean) {
+            return (Boolean) value;
+        }
+        if (value instanceof String) {
+            String s = ((String) value).trim();
+            if ("true".equalsIgnoreCase(s)) {
+                return true;
+            }
+            if ("false".equalsIgnoreCase(s)) {
+                return false;
+            }
+        }
+        throw new ApiException(400, "BAD_REQUEST", key + " must be a boolean");
     }
 
     /** POST /script-sync-api/dismiss — drop a pending change. */
