@@ -8,7 +8,13 @@ Sync Jenkins Pipeline scripts between **Jenkins** and **local files**:
 - Edit a script on Jenkins → the watcher **pulls** the change into the local file automatically.
 - If both sides changed → **conflict**: the watcher opens a VS Code diff (`code --diff`) for manual resolution (once per conflicting revision pair).
 
-A prebuilt, versioned plugin is included at [`dist/pipeline-script-sync-2.0.0.hpi`](dist/pipeline-script-sync-2.0.0.hpi) — install it directly without building. The previous [`dist/pipeline-script-sync-1.0.0.hpi`](dist/pipeline-script-sync-1.0.0.hpi) remains in the repository for legacy installations. See [`CHANGELOG.md`](CHANGELOG.md) for release notes.
+A prebuilt, versioned plugin is included at [`dist/pipeline-script-sync-2.1.0.hpi`](dist/pipeline-script-sync-2.1.0.hpi) — install it directly without building. [`dist/pipeline-script-sync-2.0.0.hpi`](dist/pipeline-script-sync-2.0.0.hpi) and [`dist/pipeline-script-sync-1.0.0.hpi`](dist/pipeline-script-sync-1.0.0.hpi) remain in the repository for older installations. See [`CHANGELOG.md`](CHANGELOG.md) for release notes.
+
+**New in 2.1.0 (Phase B):**
+- Export/import all inline Pipeline jobs with `watcher/export.ps1` and `watcher/import.ps1` (recursive folder layout, manifest, `-DryRun`, `-CreateMissing`, `-Force`, `-SkipValidation`).
+- Script validation before push/import/rollback, with an admin `skipValidation` override.
+- Per-job version history with dashboard page, unified/side-by-side diffs, confirmed rollback, and configurable retention settings.
+- Full details: [CHANGELOG 2.1.0](CHANGELOG.md#210---2026-12-22) and [docs/USAGE.md](docs/USAGE.md).
 
 ---
 
@@ -17,12 +23,17 @@ A prebuilt, versioned plugin is included at [`dist/pipeline-script-sync-2.0.0.hp
 ```
 pipeline-script-sync/            # Jenkins plugin source (Java 17, Jenkins >= 2.479.3)
 dist/
-  pipeline-script-sync-2.0.0.hpi # Prebuilt 2.0.0 plugin artifact (current)
+  pipeline-script-sync-2.1.0.hpi # Prebuilt 2.1.0 plugin artifact (current)
+  pipeline-script-sync-2.0.0.hpi # Prebuilt 2.0.0 plugin artifact
   pipeline-script-sync-1.0.0.hpi # Prebuilt 1.0.0 plugin artifact (legacy installations)
 watcher/
   setup.ps1                      # Device enrollment wizard (PowerShell 5.1+)
   watcher.ps1                    # Local file watcher (PowerShell 5.1+)
+  export.ps1                     # Admin export of inline Pipeline scripts (2.1.0)
+  import.ps1                     # Admin import of inline Pipeline scripts (2.1.0)
+  script-sync-cli.ps1            # Shared admin connection/HTTP/path helpers (2.1.0)
   config.sample.json             # Sample 2.0.0 device-token watcher configuration
+  config.admin.sample.json       # Sample admin CLI configuration for export/import
 build.ps1 / build.bat            # Build scripts for the plugin
 docs/USAGE.md                    # Vietnamese usage guide
 CHANGELOG.md                     # Release history
@@ -36,9 +47,9 @@ README.md                        # This guide (English)
 
 ### Option A — Install the prebuilt artifact (no build required)
 
-1. Download [`dist/pipeline-script-sync-2.0.0.hpi`](dist/pipeline-script-sync-2.0.0.hpi).
-2. In Jenkins: **Manage Jenkins → Plugins → Advanced settings → Deploy Plugin** (or **Upload Plugin**), choose `pipeline-script-sync-2.0.0.hpi`, and restart Jenkins if asked.
-3. Legacy installations can still install `dist/pipeline-script-sync-1.0.0.hpi`; 2.0.0 keeps admin Basic auth and existing endpoint contracts compatible.
+1. Download [`dist/pipeline-script-sync-2.1.0.hpi`](dist/pipeline-script-sync-2.1.0.hpi).
+2. In Jenkins: **Manage Jenkins → Plugins → Advanced settings → Deploy Plugin** (or **Upload Plugin**), choose `pipeline-script-sync-2.1.0.hpi`, and restart Jenkins if asked.
+3. Older installations can still install `dist/pipeline-script-sync-2.0.0.hpi` or `dist/pipeline-script-sync-1.0.0.hpi`; 2.1.0 keeps existing endpoints and plugin XML compatible.
 4. Requirements:
    - Jenkins **≥ 2.479.3**
    - The plugin depends on `workflow-job`, `workflow-cps`, and their Jenkins plugin dependencies. Jenkins normally resolves/installs them automatically from the Update Center when needed.
@@ -72,9 +83,9 @@ mvn -B clean package
 
 The build produces versioned artifacts:
 
-- `pipeline-script-sync/target/pipeline-script-sync-2.0.0.hpi` — upload this to Jenkins
-- `dist/pipeline-script-sync-2.0.0.hpi` — copied automatically by `build.ps1` / `build.bat`
-- `dist/pipeline-script-sync-1.0.0.hpi` is kept unchanged; the build never deletes older artifacts in `dist/`.
+- `pipeline-script-sync/target/pipeline-script-sync-2.1.0.hpi` — upload this to Jenkins
+- `dist/pipeline-script-sync-2.1.0.hpi` — copied automatically by `build.ps1` / `build.bat`
+- `dist/pipeline-script-sync-1.0.0.hpi` and `dist/pipeline-script-sync-2.0.0.hpi` are kept unchanged; the build never deletes older artifacts in `dist/`.
 
 > The version comes from `pipeline-script-sync/pom.xml` (`<changelist>`). `build.ps1` / `build.bat` accepts `-SkipTests`, `-NoClean`, and `-NoDist`. Pass `-NoDist` if you do not want the build to update the file in `dist/`.
 >
@@ -248,6 +259,29 @@ Existing 1.0.0 configurations with `UserId` and `ApiTokenEnv` keep working; no d
 
 The watcher warns if a non-local URL uses plain HTTP because the API token travels in the `Authorization` header. To move a legacy setup to a device token, run `setup.ps1`, then revoke the old device (if any) or delete the old API token in Jenkins.
 
+### 2.9 Export/import inline jobs and history (2.1.0)
+
+Admins can bootstrap every inline Pipeline script from Jenkins into a local folder, edit them with normal file tooling, and import them back. These scripts use admin Basic auth only (never a device token): set `JENKINS_API_TOKEN` in the environment and pass the admin user id.
+
+```powershell
+$env:JENKINS_API_TOKEN = '<admin-api-token>'
+powershell -ExecutionPolicy Bypass -File .\watcher\export.ps1 `
+  -JenkinsUrl https://jenkins.example.com/jenkins -UserId admin `
+  -ExportFolder C:\work\pipeline-scripts
+powershell -ExecutionPolicy Bypass -File .\watcher\import.ps1 `
+  -JenkinsUrl https://jenkins.example.com/jenkins -UserId admin `
+  -SourceFolder C:\work\pipeline-scripts -DryRun
+powershell -ExecutionPolicy Bypass -File .\watcher\import.ps1 `
+  -JenkinsUrl https://jenkins.example.com/jenkins -UserId admin `
+  -SourceFolder C:\work\pipeline-scripts -CreateMissing
+```
+
+- `export.ps1` writes nested `.groovy` files mirroring folders plus `script-sync-export.json` (mapping, sandbox flag, hash, unsupported jobs). Existing differing files are conflicts (exit 1) unless `-Force`, which first writes a `.bak-<timestamp>` copy.
+- `import.ps1` updates existing inline jobs only; `-CreateMissing` creates new jobs in existing folders with sandbox `true`. Jobs are skipped unless created; existing sandbox flags are preserved. `-DryRun` reports planned actions without changing Jenkins.
+- Invalid scripts are rejected with `422 VALIDATION_FAILED` (line/column/message) before applying. Admins can override with `-SkipValidation` or `skipValidation=true` (use with care). Missing `pipeline-model-definition` makes Declarative validation fail closed.
+- Applied versions are stored per job (baseline + push/direct-push/import/rollback). Open **Manage Jenkins → Script Sync → Version history** on a job row (or `/manage/script-sync/history/?job=<job>`) to compare unified/side-by-side diffs and rollback with confirmation. Retention defaults: 50 versions/job, 16 MiB total, 90 days; change them in the dashboard **Version history** settings form.
+- Full API, status tables, validation rules, retention ranges, and script exit codes are documented in [`docs/USAGE.md`](docs/USAGE.md).
+
 ---
 
 ## 3. Review workflow on Jenkins
@@ -269,7 +303,7 @@ Base path: `/script-sync-api`
 Two credential types are accepted:
 
 - **Admin:** Jenkins session or HTTP Basic auth with a Jenkins user and API token. Admin requests keep every 1.0.0 behavior and can reach every endpoint.
-- **Device token:** `X-Script-Sync-Token: pss_...` header returned once by `/script-sync-api/enroll`. Device tokens can only call `GET /jobs`, `GET /status`, `GET /pull`, and `POST /report`; `push`, `dismiss`, and `revoke` return `403 FORBIDDEN`.
+- **Device token:** `X-Script-Sync-Token: pss_...` header returned once by `/script-sync-api/enroll`. Device tokens can only call `GET /jobs`, `GET /status`, `GET /pull`, and `POST /report`; all other endpoints (`push`, `dismiss`, `revoke`, `export`, `import`, `history`, `rollback`) return `403 FORBIDDEN`.
 
 `POST /script-sync-api/enroll` is unauthenticated by design; the one-time enrollment code is the credential. No other endpoint accepts anonymous access; requests with neither an admin session/Basic auth nor a valid device header keep Jenkins's `403` response. Admin authentication wins when both are present.
 
@@ -281,17 +315,21 @@ Two credential types are accepted:
 | `/script-sync-api/report` | POST | Admin or device | JSON `{jobFullName, script, localPath?, note?}` | `REPORTED` or `UNCHANGED` + unified diff; device reports set `reportedBy` to `device:<name>` |
 | `/script-sync-api/enroll` | POST | One-time code | JSON `{code, deviceName}` | `200 ENROLLED` with `deviceId`, `deviceName`, `token`, `createdAt`; the token is shown once |
 | `/script-sync-api/revoke` | POST | Admin only | JSON `{deviceId}` | `REVOKED` with `alreadyRevoked`, or `404 DEVICE_NOT_FOUND` |
-| `/script-sync-api/push` | POST | Admin only | JSON `{id}` or `{jobFullName, script}` | `APPLIED`, `STALE`, `UNCHANGED`, or an error status; device tokens get `403 FORBIDDEN` |
+| `/script-sync-api/push` | POST | Admin only | JSON `{id}` or `{jobFullName, script}`, optional `?skipValidation=true` | `APPLIED`, `STALE`, `UNCHANGED`, or an error status (`422 VALIDATION_FAILED`); device tokens get `403 FORBIDDEN` |
 | `/script-sync-api/dismiss` | POST | Admin only | JSON `{id}` | `DISMISSED`; device tokens get `403 FORBIDDEN` |
+| `/script-sync-api/export` | GET | Admin only | `limit=1..100`, `cursor` | Paged inline job scripts (`jobs`, `nextCursor`, `totalInline`, `unsupported`) |
+| `/script-sync-api/import` | POST | Admin only | JSON `{jobFullName, script, createMissing?, dryRun?}`, optional `?skipValidation=true` | `DRY_RUN`, `APPLIED`, `UNCHANGED`, `SKIPPED`, `UNSUPPORTED` (`409`), `VALIDATION_FAILED` (`422`) |
+| `/script-sync-api/history?job=X` | GET | Admin only | query `job` | Job metadata and retained version metadata (no script bodies) |
+| `/script-sync-api/rollback` | POST | Admin only | JSON `{versionId, jobFullName}`, optional `?skipValidation=true` | `APPLIED` (new `rollback` version), `UNCHANGED`, or error status |
 
 Notes:
 
 - Mutating API endpoints accept only **POST** with `Content-Type: application/json`; other content types return `415` and GET requests are rejected. Bodies are limited to 2 MB (`413 TOO_LARGE`); scripts are limited to 1 MB and must not be blank.
-- Response status codes: `400 BAD_REQUEST`, `401 UNAUTHORIZED` (bad/revoked device token) or `INVALID_CODE`, `403 FORBIDDEN`, `404 JOB_NOT_FOUND` / `NOT_FOUND` / `DEVICE_NOT_FOUND`, `409` for `NOT_ACTIONABLE` / `UNSUPPORTED` / `LIMIT_REACHED` / `DEVICE_LIMIT_REACHED`, `413 TOO_LARGE`, and `429 TOO_MANY_ATTEMPTS` for enrollment throttling (with `Retry-After`). Enrollment and revoke persistence failures return `500 ERROR`; existing endpoints keep their 1.0.0 `ERROR` mapping (`400`).
+- Response status codes: `400 BAD_REQUEST`, `401 UNAUTHORIZED` (bad/revoked device token) or `INVALID_CODE`, `403 FORBIDDEN`, `404 JOB_NOT_FOUND` / `NOT_FOUND` / `DEVICE_NOT_FOUND`, `409` for `NOT_ACTIONABLE` / `UNSUPPORTED` / `LIMIT_REACHED` / `DEVICE_LIMIT_REACHED`, `413 TOO_LARGE`, `422 VALIDATION_FAILED`, and `429 TOO_MANY_ATTEMPTS` for enrollment throttling (with `Retry-After`). Persistence/processing failures return `500 ERROR`.
 - Enrollment codes are normalized by trimming, removing dashes/whitespace, and uppercasing; they must be 32 Crockford Base32 characters (`^[0-9A-HJKMNP-TV-Z]{32}$`), expire after 15 minutes, and are single-use. Ten failed enrollment attempts within 60 seconds trigger `429` with `Retry-After`.
 - Only SHA-256 hashes of device tokens and enrollment codes are stored in Jenkins. Device tokens start with `pss_` (47 characters, 256 bits) and are returned only by `/enroll` with `Cache-Control: no-store`.
 - `scriptHash` is SHA-256 lowercase hex over UTF-8 bytes, matching the PowerShell watcher for non-ASCII text and CRLF/LF content. `localPath` and `note` are truncated to configured metadata limits.
-- The API is exempt from Jenkins browser CSRF crumbs because it authenticates every request itself and mutating endpoints accept JSON only. Dashboard forms (`generateCode`, `revoke-<id>`, `prune`, `push`, `dismiss`) keep CSRF crumbs.
+- The API is exempt from Jenkins browser CSRF crumbs because it authenticates every request itself and mutating endpoints accept JSON only. Dashboard forms (`generateCode`, `revoke-<id>`, `prune`, `push`, `dismiss`, `saveHistorySettings`, `rollback-<versionId>`) keep CSRF crumbs.
 - Do not send tokens or API tokens over plain HTTP to non-local Jenkins.
 
 Examples:
@@ -353,9 +391,12 @@ Combined with `code --diff` launched by the watcher during conflicts, this gives
 - `DiffService` — unified and side-by-side diffs (`java-diff-utils`); raw text segments escaped once by Jelly.
 - `SyncService` — business logic: actor-aware report, push/pushScript/dismiss, serialized mutations, validation, audit logs, SHA-256 conflict hashes.
 - `ScriptSyncApi` — REST `UnprotectedRootAction` mounted at `/script-sync-api/*`; admin or device auth, endpoint capabilities, POST-only mutations and JSON/size validation, `enroll`, and `revoke`.
-- `SyncDashboard` — `ManagementLink` page at `/manage/script-sync/` with device enrollment, one-time code page, device table/revoke, filters, prune, detail diff, and push/dismiss actions.
+- `ScriptValidator` — Groovy/CPS compile and Declarative Pipeline validation (fail-closed when `pipeline-model-definition` is absent).
+- `ScriptVersion` — persisted per-job history entry (revision, source, actor, hashes, validation-skipped flag, rollback link).
+- `SyncDashboard` — `ManagementLink` page at `/manage/script-sync/` with device enrollment, one-time code page, device table/revoke, filters, prune, detail diff, push/dismiss actions, version history/settings, and per-job history page with diffs and rollback.
 - `SyncBannerDecorator` — admin-only `PageDecorator` that renders the pending-changes banner on every page.
 - `SyncActionFactory` + `SyncBadgeAction` — per-job **Script Sync (n)** link counting actionable changes only.
 - `watcher/setup.ps1` — interactive Windows enrollment wizard (DPAPI token, config backup, connection test).
 - `watcher/watcher.ps1` — `FileSystemWatcher` + persisted two-way sync state machine (report/pull/conflict/dismiss) with device-token or legacy Basic auth, recursive mapping, and safe first run.
+- `watcher/export.ps1` / `watcher/import.ps1` / `watcher/script-sync-cli.ps1` — admin export/import CLI for inline scripts (safe path encoding, manifest, dry-run, backups, validation override).
 - `build.ps1` / `build.bat` — one-command build producing versioned `.hpi` files in `target/` and `dist/`.

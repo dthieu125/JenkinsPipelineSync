@@ -8,20 +8,26 @@
 - Sửa script trên Jenkins → watcher **tự pull** về file local.
 - Cả hai bên cùng sửa → **conflict**: watcher mở `code --diff` trong VS Code để giải quyết thủ công (chỉ mở một lần cho mỗi cặp revision xung đột).
 
-Artifact plugin đã build sẵn, có version: [`dist/pipeline-script-sync-2.0.0.hpi`](../dist/pipeline-script-sync-2.0.0.hpi). Bản [`dist/pipeline-script-sync-1.0.0.hpi`](../dist/pipeline-script-sync-1.0.0.hpi) vẫn được giữ cho cài đặt cũ. Xem lịch sử thay đổi tại [`CHANGELOG.md`](../CHANGELOG.md).
+Artifact plugin đã build sẵn, có version: [`dist/pipeline-script-sync-2.1.0.hpi`](../dist/pipeline-script-sync-2.1.0.hpi). Các bản [`dist/pipeline-script-sync-2.0.0.hpi`](../dist/pipeline-script-sync-2.0.0.hpi) và [`dist/pipeline-script-sync-1.0.0.hpi`](../dist/pipeline-script-sync-1.0.0.hpi) vẫn được giữ cho cài đặt cũ. Xem lịch sử thay đổi tại [`CHANGELOG.md`](../CHANGELOG.md).
 
 ## 1. Thành phần
 
 ```
 pipeline-script-sync/                # Jenkins plugin (Java 17, Jenkins >= 2.479.3)
-  target/pipeline-script-sync-2.0.0.hpi  # artifact sau khi build
+  target/pipeline-script-sync-2.1.0.hpi  # artifact sau khi build
 dist/
-  pipeline-script-sync-2.0.0.hpi     # artifact 2.0.0 cài lên Jenkins (hiện tại)
+  pipeline-script-sync-2.1.0.hpi     # artifact 2.1.0 cài lên Jenkins (hiện tại)
+  pipeline-script-sync-2.0.0.hpi     # artifact 2.0.0
   pipeline-script-sync-1.0.0.hpi     # artifact 1.0.0 (cho cài đặt cũ)
 watcher/
   setup.ps1                          # wizard đăng ký thiết bị (PowerShell 5.1+)
   watcher.ps1                        # watcher phía máy dev (PowerShell 5.1+)
+  export.ps1                         # export job inline ra folder local (2.1.0)
+  import.ps1                         # import folder local trở lại Jenkins (2.1.0)
+  script-sync-cli.ps1                # helper dùng chung cho export/import (2.1.0)
   config.sample.json                 # cấu hình mẫu kiểu device token
+  config.admin.sample.json           # cấu hình mẫu admin CLI cho export/import
+  tests/                             # parse check + simulation harness PowerShell
 docs/USAGE.md                        # tài liệu này
 CHANGELOG.md                         # lịch sử version
 LICENSE                              # MIT License
@@ -38,7 +44,7 @@ LICENSE                              # MIT License
 
    Nếu `java`/`mvn` chưa có trên `PATH`, hãy cài JDK 17+ và Maven 3.9+ rồi set `JAVA_HOME`/`MAVEN_HOME`. Repo không kèm file `%USERPROFILE%\tools\env.ps1`; nếu máy bạn có helper đó thì có thể load trước khi chạy.
 
-2. **Cài lên Jenkins thật:** Manage Jenkins → Plugins → Advanced → Upload Plugin → chọn `dist/pipeline-script-sync-2.0.0.hpi` (hoặc file versioned trong `pipeline-script-sync/target/` sau khi build). Bản `dist/pipeline-script-sync-1.0.0.hpi` vẫn có thể cài cho hệ thống cũ; 2.0.0 giữ tương thích Basic auth admin và contract endpoint hiện có.
+2. **Cài lên Jenkins thật:** Manage Jenkins → Plugins → Advanced → Upload Plugin → chọn `dist/pipeline-script-sync-2.1.0.hpi` (hoặc file versioned trong `pipeline-script-sync/target/` sau khi build). Các bản `dist/pipeline-script-sync-2.0.0.hpi` và `dist/pipeline-script-sync-1.0.0.hpi` vẫn có thể cài cho hệ thống cũ; 2.1.0 tương thích ngược với 2.0.0 (XML cũ tự nhận default history/settings, watcher 2.0.0 vẫn chạy).
 3. Yêu cầu: Jenkins **≥ 2.479.3**. Plugin khai báo dependency với `workflow-job`, `workflow-cps` (và các transitive dependency như `workflow-api`, `workflow-step-api`, `workflow-support`, `script-security`, `scm-api`, `structs`, `ionicons-api`). Jenkins sẽ tự resolve/cài các dependency cần thiết từ Update Center khi upload HPI.
 
 ### Build từ source
@@ -58,9 +64,9 @@ mvn -B clean package
 
 Kết quả có version:
 
-- `pipeline-script-sync/target/pipeline-script-sync-2.0.0.hpi`
-- `dist/pipeline-script-sync-2.0.0.hpi` (do `build.ps1` copy)
-- `dist/pipeline-script-sync-1.0.0.hpi` được giữ nguyên; build không xoá artifact cũ trong `dist/`.
+- `pipeline-script-sync/target/pipeline-script-sync-2.1.0.hpi`
+- `dist/pipeline-script-sync-2.1.0.hpi` (do `build.ps1` copy)
+- `dist/pipeline-script-sync-2.0.0.hpi` và `dist/pipeline-script-sync-1.0.0.hpi` được giữ nguyên; build không xoá artifact cũ trong `dist/`.
 
 ## 3. Đăng ký thiết bị và cấu hình watcher
 
@@ -225,9 +231,10 @@ Watcher cảnh báo nếu URL không phải localhost dùng HTTP thường vì A
 
 1. Sửa `deploy.groovy` trong `WatchFolder` → watcher hiện `[report]` → Jenkins hiện banner (chỉ admin): *"N local pipeline script change(s) awaiting review"*.
 2. Vào **Manage Jenkins → Script Sync** → xem cột Status (`PENDING` / `STALE` / `APPLIED` / `DISMISSED`), thời gian đã format, người report, file local. Có thể lọc theo status và bấm **Prune expired** để dọn entry terminal hết hạn.
-3. Nhấn **View diff** → xem side-by-side + unified diff → **Push to Jenkins** hoặc **Dismiss**. Cả hai nút đều hỏi xác nhận, gửi CSRF crumb và hiển thị kết quả (`APPLIED`, `STALE`, `NOT_ACTIONABLE`, `ERROR`, `DISMISSED`, ...) trên trang chi tiết.
+3. Nhấn **View diff** → xem side-by-side + unified diff → **Push to Jenkins** hoặc **Dismiss**. Cả hai nút đều hỏi xác nhận, gửi CSRF crumb và hiển thị kết quả (`APPLIED`, `STALE`, `NOT_ACTIONABLE`, `VALIDATION_FAILED`, `ERROR`, `DISMISSED`, ...) trên trang chi tiết.
 4. Push sẽ **từ chối an toàn (STALE)** nếu script trên Jenkins đã đổi sau khi report — diff được tính lại theo script mới nhất, không ai mất thay đổi của ai.
-5. Nút Push/Dismiss bị ẩn khi change đã ở trạng thái terminal. Job có thay đổi cần xử lý hiện link **Script Sync (n)** (chỉ đếm change actionable).
+5. Trước khi apply, script được validate (Groovy/CPS compile + Declarative nếu áp dụng). Script lỗi bị chặn với `VALIDATION_FAILED`, banner đỏ hiện chi tiết lỗi và change vẫn actionable để sửa hoặc tick **Skip script validation (admin override)** trước khi push. Mỗi lần push thành công được ghi vào lịch sử version của job.
+6. Nút Push/Dismiss bị ẩn khi change đã ở trạng thái terminal. Job có thay đổi cần xử lý hiện link **Script Sync (n)** (chỉ đếm change actionable). Dashboard cũng có mục **Version history** (lịch sử version, settings giới hạn lưu trữ) và link mở trang history từng job (`/manage/script-sync/history/?job=...`).
 
 > **Lưu ý sandbox:** Plugin giữ nguyên cờ `sandbox` của `CpsFlowDefinition` hiện có trên job khi push. Nếu job đang là non-sandbox (trusted), script push vào sẽ chạy ngoài sandbox ở lần build tiếp theo. Hãy kiểm soát quyền `ADMINISTER`/API token và review diff cẩn thận trước khi push.
 
@@ -237,10 +244,29 @@ Base path: `/script-sync-api`
 
 Hai loại xác thực:
 
-- **Admin:** session Jenkins hoặc HTTP Basic với user + API token Jenkins. Request admin giữ nguyên mọi hành vi 1.0.0 và gọi được mọi endpoint.
-- **Device token:** header `X-Script-Sync-Token: pss_...` do `/script-sync-api/enroll` trả về một lần. Device token chỉ gọi được `GET /jobs`, `GET /status`, `GET /pull`, `POST /report`; `push`, `dismiss`, `revoke` trả `403 FORBIDDEN`.
+- **Admin:** session Jenkins hoặc HTTP Basic với user + API token Jenkins. Request admin gọi được mọi endpoint, kể cả các endpoint mới ở 2.1.0.
+- **Device token:** header `X-Script-Sync-Token: pss_...` do `/script-sync-api/enroll` trả về một lần. Device token **chỉ** gọi được `GET /jobs`, `GET /status`, `GET /pull`, `POST /report`; mọi endpoint khác (kể cả `export`, `import`, `history`, `rollback`) trả `403 FORBIDDEN`.
 
 `POST /script-sync-api/enroll` cố ý không cần xác thực; mã enrollment một lần chính là credential. Các endpoint khác không cho anonymous; request không có session/Basic admin và không có device header hợp lệ giữ nguyên response `403` của Jenkins. Admin thắng khi cả hai cùng có mặt.
+
+**Auth matrix:**
+
+| Endpoint | Method | Admin | Device token |
+|---|---|---|---|
+| `/jobs` | GET | Có | Có |
+| `/status` | GET | Có | Có |
+| `/pull` | GET | Có | Có |
+| `/report` | POST | Có | Có |
+| `/enroll` | POST | Mã enrollment một lần (không cần auth admin/device) | – |
+| `/export` | GET | Có | `403 FORBIDDEN` |
+| `/import` | POST | Có | `403 FORBIDDEN` |
+| `/history` | GET | Có | `403 FORBIDDEN` |
+| `/rollback` | POST | Có | `403 FORBIDDEN` |
+| `/push` | POST | Có | `403 FORBIDDEN` |
+| `/dismiss` | POST | Có | `403 FORBIDDEN` |
+| `/revoke` | POST | Có | `403 FORBIDDEN` |
+
+Dashboard và các form của nó (generate code, revoke, prune, push, dismiss, history settings, rollback) chỉ dành cho admin (`ADMINISTER`) và luôn dùng CSRF crumb.
 
 | Endpoint | Method | Auth | Body / Query | Trả về |
 |---|---|---|---|---|
@@ -250,17 +276,21 @@ Hai loại xác thực:
 | `/script-sync-api/report` | POST | Admin hoặc device | JSON `{jobFullName, script, localPath?, note?}` | `REPORTED`/`UNCHANGED` + unified diff; report từ device có `reportedBy` = `device:<tên>` |
 | `/script-sync-api/enroll` | POST | Mã một lần | JSON `{code, deviceName}` | `200 ENROLLED` kèm `deviceId`, `deviceName`, `token`, `createdAt`; token chỉ hiện một lần |
 | `/script-sync-api/revoke` | POST | Chỉ admin | JSON `{deviceId}` | `REVOKED` kèm `alreadyRevoked`, hoặc `404 DEVICE_NOT_FOUND` |
-| `/script-sync-api/push` | POST | Chỉ admin | JSON `{id}` hoặc `{jobFullName, script}` | `APPLIED`/`STALE`/`UNCHANGED` hoặc mã lỗi; device token nhận `403 FORBIDDEN` |
+| `/script-sync-api/push` | POST | Chỉ admin | JSON `{id}` hoặc `{jobFullName, script}`, query tùy chọn `skipValidation=true` | `APPLIED`/`STALE`/`UNCHANGED`/`VALIDATION_FAILED` hoặc mã lỗi; device token nhận `403 FORBIDDEN` |
 | `/script-sync-api/dismiss` | POST | Chỉ admin | JSON `{id}` | `DISMISSED`; device token nhận `403 FORBIDDEN` |
+| `/script-sync-api/export` | GET | Chỉ admin | query `limit=1..100` (mặc định 25), `cursor` | trang job inline + `nextCursor`, `totalInline`, `unsupported`; device token nhận `403 FORBIDDEN` |
+| `/script-sync-api/import` | POST | Chỉ admin | JSON `{jobFullName, script, createMissing?, dryRun?}`, query tùy chọn `skipValidation=true` | `DRY_RUN`/`APPLIED`/`UNCHANGED`/`SKIPPED`/`UNSUPPORTED` (`409`)/`VALIDATION_FAILED` (`422`); device token nhận `403 FORBIDDEN` |
+| `/script-sync-api/history?job=X` | GET | Chỉ admin | query `job` | metadata job + mảng `versions` (không có nội dung script); device token nhận `403 FORBIDDEN` |
+| `/script-sync-api/rollback` | POST | Chỉ admin | JSON `{versionId, jobFullName}`, query tùy chọn `skipValidation=true` | `APPLIED` (tạo version nguồn `rollback`) hoặc `UNCHANGED`/lỗi; device token nhận `403 FORBIDDEN` |
 
 Lưu ý:
 
 - Các endpoint thay đổi state chỉ nhận **POST** với `Content-Type: application/json`; content type khác trả `415`, gọi GET bị từ chối. Body giới hạn 2 MB (`413 TOO_LARGE`); script giới hạn 1 MB và không được rỗng/toàn khoảng trắng.
-- Mã lỗi HTTP: `400 BAD_REQUEST`, `401 UNAUTHORIZED` (device token sai/bị revoke) hoặc `INVALID_CODE`, `403 FORBIDDEN`, `404 JOB_NOT_FOUND`/`NOT_FOUND`/`DEVICE_NOT_FOUND`, `409` cho `NOT_ACTIONABLE`/`UNSUPPORTED`/`LIMIT_REACHED`/`DEVICE_LIMIT_REACHED`, `413 TOO_LARGE`, `429 TOO_MANY_ATTEMPTS` khi throttle enrollment (kèm `Retry-After`). Lỗi lưu trữ của enroll/revoke trả `500 ERROR`; các endpoint cũ giữ mapping `ERROR` kiểu 1.0.0 (`400`).
+- Mã lỗi HTTP: `400 BAD_REQUEST`, `401 UNAUTHORIZED` (device token sai/bị revoke) hoặc `INVALID_CODE`, `403 FORBIDDEN`, `404 JOB_NOT_FOUND`/`NOT_FOUND`/`DEVICE_NOT_FOUND`, `409` cho `NOT_ACTIONABLE`/`UNSUPPORTED`/`LIMIT_REACHED`/`DEVICE_LIMIT_REACHED`, `413 TOO_LARGE`, `422 VALIDATION_FAILED` (script không qua validate), `429 TOO_MANY_ATTEMPTS` khi throttle enrollment (kèm `Retry-After`), và `500 ERROR` cho lỗi xử lý/lưu trữ.
 - Mã enrollment được chuẩn hoá bằng cách trim, bỏ dấu gạch/khoảng trắng và viết hoa; phải gồm 32 ký tự Crockford Base32 (`^[0-9A-HJKMNP-TV-Z]{32}$`), hết hạn sau 15 phút, dùng một lần. 10 lần thất bại trong 60 giây trả `429` kèm `Retry-After`.
 - Jenkins chỉ lưu hash SHA-256 của device token và mã enrollment. Device token bắt đầu bằng `pss_` (47 ký tự, 256 bit) và chỉ trả về một lần ở `/enroll` với `Cache-Control: no-store`.
 - `scriptHash` là SHA-256 hex lowercase trên UTF-8 bytes, khớp với watcher PowerShell kể cả tiếng Việt và CRLF/LF. `localPath`/`note` được cắt bớt theo giới hạn metadata của plugin.
-- API được miễn CSRF crumb vì tự xác thực mọi request và mutation chỉ nhận JSON. Form dashboard (`generateCode`, `revoke-<id>`, `prune`, `push`, `dismiss`) vẫn dùng CSRF crumb.
+- API được miễn CSRF crumb vì tự xác thực mọi request và mutation chỉ nhận JSON. Form dashboard (`generateCode`, `revoke-<id>`, `prune`, `push`, `dismiss`, `saveHistorySettings`, `rollback-<versionId>`) vẫn dùng CSRF crumb.
 - Không gửi token hoặc API token qua HTTP thường tới Jenkins không phải localhost.
 
 Ví dụ:
@@ -273,9 +303,186 @@ Invoke-RestMethod -Uri 'http://localhost:8080/jenkins/script-sync-api/jobs' -Hea
 # Device token (setup.ps1 / enroll trả về một lần)
 $tokenHeaders = @{ 'X-Script-Sync-Token' = '<pss_...>' }
 Invoke-RestMethod -Uri 'http://localhost:8080/jenkins/script-sync-api/jobs' -Headers $tokenHeaders
+
+# Export/import/history/rollback (admin only)
+Invoke-RestMethod -Uri 'http://localhost:8080/jenkins/script-sync-api/export?limit=100' -Headers $headers
+Invoke-RestMethod -Uri 'http://localhost:8080/jenkins/script-sync-api/history?job=team/app/deploy' -Headers $headers
 ```
 
-## 6. Gợi ý trải nghiệm VS Code (giải gốc rễ "không có gợi ý")
+## 6. Quản lý script inline 2.1.0 (export/import, validation, history)
+
+### 6.1 Export API
+
+`GET /script-sync-api/export?limit=1..100&cursor=...` (chỉ admin; device token `403 FORBIDDEN`).
+
+- `limit` mặc định `25`, hợp lệ `1..100`; ngoài khoảng hoặc không phải số trả `400 BAD_REQUEST`.
+- Job inline được sắp xếp theo `jobFullName`; `cursor` là opaque base64url của job cuối trang trước.
+- Response `200`:
+
+  ```json
+  {
+    "jobs": [
+      {
+        "jobFullName": "team/app/deploy",
+        "url": "https://jenkins.example.com/jenkins/job/team/job/app/job/deploy/",
+        "sandbox": true,
+        "scriptHash": "<sha256 hex>",
+        "script": "pipeline { ... }"
+      }
+    ],
+    "nextCursor": "<opaque or null>",
+    "totalInline": 2,
+    "unsupported": [
+      { "jobFullName": "scm-job", "definitionType": "scm" }
+    ]
+  }
+  ```
+
+- `unsupported` liệt kê các `WorkflowJob` không phải inline (ví dụ `Pipeline script from SCM`, `definitionType=scm`). Freestyle/non-pipeline job không nằm trong export.
+- `nextCursor` là `null` khi hết trang.
+
+### 6.2 Import API
+
+`POST /script-sync-api/import` với `Content-Type: application/json`, chỉ admin; query tùy chọn `?skipValidation=true` (override của admin, dùng thận trọng).
+
+Body:
+
+```json
+{
+  "jobFullName": "team/app/deploy",
+  "script": "pipeline { ... }",
+  "createMissing": false,
+  "dryRun": false
+}
+```
+
+- `jobFullName` bắt buộc, không rỗng, tối đa 512 ký tự; `script` bắt buộc, không rỗng/toàn khoảng trắng, tối đa 1 MB. Body tối đa 2 MB.
+- Import **chỉ cập nhật job inline đã tồn tại**; giữ nguyên flag `sandbox` của job cũ. Job không tồn tại bị bỏ qua nếu không có `createMissing` (dry-run trả `DRY_RUN` + `action=skip`, thực chạy trả `SKIPPED`); chỉ tạo mới khi `createMissing=true`.
+- Tạo job mới chỉ trong folder cha **đã tồn tại và modifiable** (`ModifiableTopLevelItemGroup`); không tự tạo folder cha. Job mới dùng `CpsFlowDefinition(..., sandbox=true)`.
+- Không bao giờ ghi đè job non-pipeline hoặc job inline khác kiểu; trả `409 UNSUPPORTED` với `reason`:
+
+| Tình huống | HTTP | status / reason |
+|---|---|---|
+| Job inline tồn tại, hash giống hệt | 200 | `dryRun=true`: `DRY_RUN`/`action=unchanged`; thực chạy: `UNCHANGED` |
+| Job inline tồn tại, script khác | 200 | `dryRun=true`: `DRY_RUN`/`action=update`; thực chạy: `APPLIED`/`action=updated`, `historyVersionId` |
+| Job không tồn tại, `createMissing=false` | 200 | `dryRun=true`: `DRY_RUN`/`action=skip` + `reason=job-not-found`; thực chạy: `SKIPPED` + `reason=job-not-found` |
+| Job không tồn tại, `createMissing=true`, folder cha tồn tại | 200 | `dryRun=true`: `DRY_RUN`/`action=create`; thực chạy: `APPLIED`/`action=created` (sandbox `true`) |
+| Folder cha không tồn tại | 409 | `UNSUPPORTED` + `reason=parent-folder-not-found` |
+| Folder cha tồn tại nhưng không modifiable | 409 | `UNSUPPORTED` + `reason=parent-folder-not-modifiable` |
+| Đích tồn tại nhưng không phải pipeline job | 409 | `UNSUPPORTED` + `reason=not-pipeline` (hoặc `job-exists-not-pipeline` khi `createMissing=true`) |
+| Job pipeline nhưng không phải inline (SCM) | 409 | `UNSUPPORTED` + `reason=non-inline` |
+| Script lỗi validation (và không skip) | 422 | `VALIDATION_FAILED` + mảng `errors` `{message,line,column,source}` |
+| Lỗi xử lý/lưu trữ | 500 | `ERROR` |
+
+- Import thực sự ghi history version nguồn `import`, actor là admin đã xác thực; baseline của job cũ được ghi một lần nếu chưa có; pending changes được reconcile.
+- Script trong response thành công có `oldHash`/`newHash`, `sandbox`, `validationSkipped`, `historyVersionId` (với thay đổi thực tế).
+
+### 6.3 History và rollback API
+
+`GET /script-sync-api/history?job=team/app/deploy` (chỉ admin; device token `403 FORBIDDEN`) trả metadata, **không trả nội dung script**:
+
+```json
+{
+  "jobFullName": "team/app/deploy",
+  "jobExists": true,
+  "definitionType": "inline",
+  "versions": [
+    {
+      "id": "...",
+      "revision": 2,
+      "scriptHash": "<sha256 hex>",
+      "actor": "admin",
+      "timestamp": 1790000000000,
+      "source": "push",
+      "validationSkipped": false,
+      "rollbackOfVersionId": null,
+      "scriptChars": 1234
+    }
+  ]
+}
+```
+
+- `source` là một trong `baseline`, `push`, `direct-push`, `import`, `rollback`.
+- Thiếu `job` trả `400 BAD_REQUEST`; job không tồn tại và chưa có history trả `404 NOT_FOUND`; job đã bị xoá nhưng còn history trả `jobExists=false`, `definitionType="missing"` để vẫn xem được lịch sử.
+- Job deleted/non-pipeline vẫn xem được history; rollback yêu cầu job còn tồn tại và inline.
+
+`POST /script-sync-api/rollback` body `{ "versionId": "...", "jobFullName": "team/app/deploy" }`, query tùy chọn `?skipValidation=true` (chỉ admin; device token `403 FORBIDDEN`).
+
+- `versionId` bắt buộc; `jobFullName` nếu có phải khớp job của version, nếu không trả `404 NOT_FOUND`.
+- Version không tồn tại/đã bị prune trả `404 NOT_FOUND`; job đã xoá trả `404 JOB_NOT_FOUND`; job non-inline trả `409 UNSUPPORTED`.
+- Nếu script hiện tại đã giống version đích: `200 UNCHANGED` (không tạo version mới).
+- Ngược lại script được validate (`422 VALIDATION_FAILED` nếu lỗi), apply giữ nguyên sandbox, reconcile pending changes, rồi tạo **version mới** nguồn `rollback` với `rollbackOfVersionId` trỏ tới version đích, actor là admin hiện tại. Response `APPLIED` gồm `historyVersionId`, `newHash`, `rolledBackTo`, `validationSkipped`.
+
+`POST /script-sync-api/push` nhận thêm `?skipValidation=true` cho cả `{id}` và `{jobFullName, script}`. `VALIDATION_FAILED` trả HTTP `422`, `ERROR` trả HTTP `500`.
+
+### 6.4 Validation, history và retention
+
+**Validation** chạy trước khi apply trong push, direct-push, import và rollback:
+
+1. Groovy/CPS compile dùng cùng cơ chế trust/sandbox của `CpsFlowDefinition` (parse class, không chạy script) — lỗi có `source=groovy-cps`.
+2. Nếu script là Declarative Pipeline (có top-level call `pipeline(...)` trong AST) thì gọi model validation của `pipeline-model-definition` (`Converter.scriptToPipelineDef`) — lỗi có `source=declarative`.
+3. Nếu plugin `pipeline-model-definition` không có mặt, validation Declarative **fail-closed** với lỗi `source=declarative`; admin có thể override bằng `skipValidation=true` / checkbox trên dashboard / `-SkipValidation` của `import.ps1`.
+4. JSON lỗi: mảng `errors` gồm `{ "message": "...", "line": 0, "column": 0, "source": "groovy-cps|declarative" }`. Script lỗi không được apply, không tạo history version, pending change vẫn ở trạng thái cũ và vẫn actionable.
+
+**History:**
+
+- Mỗi job có baseline ghi một lần duy nhất khi lần đầu gặp job trong report/push/direct-push/import/rollback (script gốc trên Jenkins trước thay đổi) với actor cố định `system`, source `baseline`. Report chỉ ghi baseline (nếu chưa có), **không** ghi proposed script.
+- Chỉ version đã apply thành công mới được ghi (push/direct-push/import/rollback); report chưa duyệt, dismiss, stale, no-op và validation failure không thêm version applied.
+- Actor của version applied luôn lấy từ admin đã xác thực; attribution không cho phép chéo actor. Version applied giữ timestamp và hash script.
+- Rollback tạo version mới (không sửa/xoá version cũ) và reconcile pending changes theo script vừa apply.
+
+**Settings** (form **Version history** trên dashboard hoặc lưu bằng form settings):
+
+| Thiết lập | Mặc định | Phạm vi |
+|---|---|---|
+| `historyMaxVersionsPerJob` | 50 | 1–500 |
+| `historyMaxTotalChars` | 16 MiB (16,777,216) | 1 MiB – 64 MiB |
+| `historyRetentionDays` | 90 | 1–3650 |
+
+- Giá trị ngoài phạm vi/không phải số bị từ chối và hiện banner lỗi; lưu thành công thì prune ngay.
+- Prune luôn giữ version mới nhất của mỗi job; pass giới hạn tổng ký tự bảo vệ version vừa thêm; version quá hạn bị xoá.
+- Dashboard: `/manage/script-sync/` (mục Version history + settings) và `/manage/script-sync/history/?job=<jobFullName>` (chọn From/To, unified + side-by-side diff, rollback có confirm và CSRF, hiển thị validation skipped / rollback of / job deleted).
+
+### 6.5 Script export/import (admin CLI)
+
+Script dùng Basic auth admin; token **chỉ đọc từ biến môi trường** (không truyền qua command line). Config kiểu device token (`TokenFile`) bị từ chối cho export/import.
+
+```powershell
+$env:JENKINS_API_TOKEN = '<admin-api-token>'
+powershell -ExecutionPolicy Bypass -File watcher\export.ps1 `
+  -JenkinsUrl https://jenkins.example.com/jenkins -UserId admin `
+  -ExportFolder C:\work\pipeline-scripts
+powershell -ExecutionPolicy Bypass -File watcher\import.ps1 `
+  -JenkinsUrl https://jenkins.example.com/jenkins -UserId admin `
+  -SourceFolder C:\work\pipeline-scripts -DryRun
+powershell -ExecutionPolicy Bypass -File watcher\import.ps1 `
+  -JenkinsUrl https://jenkins.example.com/jenkins -UserId admin `
+  -SourceFolder C:\work\pipeline-scripts -CreateMissing
+```
+
+- `-Config path\config.admin.sample.json`: đọc `JenkinsUrl`, `UserId`, `ApiTokenEnv` từ file JSON (mẫu trong `watcher/config.admin.sample.json`); tham số command line ghi đè giá trị trong file.
+- `export.ps1`:
+  - Ghi mỗi job inline ra file `.groovy` theo cấu trúc folder (`team/app/deploy` → `team\app\deploy.groovy`), kèm manifest `script-sync-export.json` chứa `entries` (`file`, `jobFullName`, `sandbox`, `scriptHash`) và `unsupported`.
+  - Segment đường dẫn được encode an toàn (ký tự lạ thành `%XX`, tên quá dài/reserved như `CON` thêm `~hash`, chặn traversal ra ngoài `ExportFolder`).
+  - File đã tồn tại và khác nội dung là conflict: không ghi đè, in `[conflict] ...`, exit 1; `-Force` mới ghi đè và tạo backup `*.bak-yyyyMMdd-HHmmss`.
+  - Ghi file atomic qua file tạm cùng thư mục; script giữ nguyên nội dung UTF-8.
+- `import.ps1`:
+  - Duyệt đệ quy `SourceFolder` tìm file `.groovy`, bỏ qua reparse point/junction (cảnh báo một lần).
+  - Nếu có `script-sync-export.json`, dùng mapping `file` → `jobFullName`; nếu không, tên job suy ra từ đường dẫn tương đối bỏ `.groovy` (`team/app/deploy.groovy` → `team/app/deploy`). Manifest có entry thoát ra ngoài `SourceFolder` bị từ chối.
+  - `-DryRun`: chỉ gọi API với `dryRun=true`, in `[dry-run] update/create/skip ...`, không thay đổi Jenkins; exit 0 chỉ khi mọi file đều planned (không validation-failed/unsupported/error).
+  - Thực chạy: in `[applied] updated/created`, `[unchanged]`, `[skip] ... (job-not-found)`; exit 0 chỉ khi mọi file đều applied hoặc unchanged (skipped-missing/unsupported/validation-failed/error → exit 1).
+  - `-CreateMissing` gửi `createMissing=true`; `-SkipValidation` in cảnh báo và gửi `?skipValidation=true`. Job mới luôn sandbox `true`; job cũ giữ sandbox.
+  - Script không in đầy đủ nội dung script, không ghi token ra log/file.
+- Script phụ thuộc `watcher/script-sync-cli.ps1` (cùng thư mục); cần Windows PowerShell 5.1+.
+
+### 6.6 Nâng cấp và tương thích
+
+- Watcher 2.0.0 (device token hoặc legacy Basic) tiếp tục hoạt động với plugin 2.1.0; các endpoint cũ giữ contract, trừ `VALIDATION_FAILED` mới (`422`) và `ERROR` nay trả `500`.
+- Plugin XML cũ không có history/settings sẽ tự dùng default (50 version/job, 16 MiB, 90 ngày); dữ liệu changes/devices cũ được giữ nguyên.
+- `pipeline-model-definition` là dependency chỉ dùng cho validation Declarative (không bắt buộc khi load plugin); thiếu plugin thì validation Declarative fail-closed, có thể override bằng admin.
+- `dist/` giữ đủ `pipeline-script-sync-1.0.0.hpi`, `pipeline-script-sync-2.0.0.hpi`, `pipeline-script-sync-2.1.0.hpi`.
+
+## 7. Gợi ý trải nghiệm VS Code (giải gốc rễ "không có gợi ý")
 
 Cài 2 extension trong VS Code:
 
@@ -284,7 +491,7 @@ Cài 2 extension trong VS Code:
 
 Kết hợp với `code --diff` từ watcher khi có conflict → trải nghiệm gần như edit script ngay trong VS Code có gợi ý.
 
-## 7. Khắc phục sự cố
+## 8. Khắc phục sự cố
 
 | Hiện tượng | Nguyên nhân / cách xử lý |
 |---|---|
@@ -302,10 +509,21 @@ Kết hợp với `code --diff` từ watcher khi có conflict → trải nghiệ
 | Watcher lặp lại thay đổi local sau khi bị Dismiss | Hành vi có chủ đích: revision local đã bị dismiss được giữ lại và không report lại cho tới khi file đổi. |
 | Watcher không tìm thấy config/token | Đảm bảo `watcher\config.json` và `TokenFile` tồn tại; với config legacy kiểm tra biến môi trường `ApiTokenEnv` có trong terminal hiện tại. |
 | Lần chạy đầu report khác nhau thay vì push | Đúng thiết kế 2.0.0: watcher không push ở lần tiếp xúc đầu. Review pending change trong **Manage Jenkins → Script Sync**, hoặc dùng `-InitialPull` cho file đã tồn tại lúc khởi động nếu Jenkins là nguồn chuẩn. |
+| Push/import báo `VALIDATION_FAILED` (`422`) | Script lỗi Groovy/CPS hoặc Declarative. Xem `errors` (line/column/source), sửa script rồi thử lại; hoặc admin dùng override `skipValidation=true` / checkbox **Skip script validation** / `-SkipValidation`. |
+| Validation Declarative báo plugin unavailable | Cài plugin `pipeline-model-definition` trên Jenkins (hoặc dùng override của admin nếu chấp nhận rủi ro). Validation fail-closed khi thiếu plugin. |
+| `export.ps1` báo conflict, exit 1 | File local khác script Jenkins. Xem diff, tự xử lý rồi chạy lại, hoặc dùng `-Force` (tạo backup `.bak-*` trước khi ghi đè). |
+| `import.ps1` exit 1 khi có `[skip] ... (job-not-found)` | Job local chưa tồn tại trên Jenkins. Tạo job trước hoặc dùng `-CreateMissing` (chỉ tạo trong folder cha đã tồn tại). |
+| `import.ps1` báo `parent-folder-not-found` (`409`) | Folder cha của job chưa có trên Jenkins; plugin không tự tạo folder. Tạo folder trước rồi import lại. |
+| `export.ps1`/`import.ps1` báo device-token config không hỗ trợ | Script admin cần `UserId` + `JENKINS_API_TOKEN` (admin Basic auth), không dùng `TokenFile`/device token. Dùng `config.admin.sample.json`. |
+| `export.ps1`/`import.ps1` báo thiếu biến môi trường token | Set `JENKINS_API_TOKEN` trong terminal hiện tại (hoặc biến nêu trong `ApiTokenEnv`); token không bao giờ truyền qua command line. |
+| History trống sau khi report | Report chỉ ghi baseline (`system`, `baseline`) một lần cho job; script đề xuất chưa được duyệt không vào history. History applied chỉ xuất hiện sau push/direct-push/import/rollback thành công. |
+| Rollback báo job deleted hoặc `JOB_NOT_FOUND` | Job đã bị xoá; history vẫn xem được nhưng rollback yêu cầu job còn tồn tại và inline. Tạo lại job rồi rollback. |
+| Rollback báo `422 VALIDATION_FAILED` | Version cũ không còn hợp lệ theo validator hiện tại (ví dụ thiếu Declarative plugin). Dùng override `skipValidation` nếu là admin và đã kiểm tra script. |
+| Settings history báo ngoài phạm vi | Nhập trong khoảng: versions/job 1–500, tổng ký tự 1–64 MiB, retention 1–3650 ngày. |
 | `java`/`mvn` not found khi build | Cài JDK 17+ và Maven 3.9+, hoặc set `JAVA_HOME`/`MAVEN_HOME`; `build.ps1` chỉ tự load `%USERPROFILE%\tools\env.ps1` nếu máy bạn có file helper đó. |
 | Maven OOM khi build | paging file nhỏ + RAM ít: dùng `-DforkCount=0` khi chạy test, và `-XX:+UseSerialGC`. |
 
-## 8. Cấu trúc code (tham khảo nhanh)
+## 9. Cấu trúc code (tham khảo nhanh)
 
 - `PluginImpl` — lưu change, device và mã enrollment đang hoạt động vào `plugins/pipeline-script-sync.xml` (XStream), gom save theo từng nghiệp vụ, giới hạn dung lượng.
 - `PendingChange` / `ChangeStatus` — model + vòng đời `PENDING → APPLIED | DISMISSED | STALE`.
@@ -314,11 +532,15 @@ Kết hợp với `code --diff` từ watcher khi có conflict → trải nghiệ
 - `SyncAuthService` — tạo mã enrollment, băm, enroll, xác thực device, revoke, throttle thất bại và dọn dữ liệu.
 - `ScriptSyncCrumbExclusion` — miễn CSRF crumb cho `/script-sync-api/*`.
 - `DiffService` — unified + side-by-side diff (`java-diff-utils`); segment văn bản thô được Jelly escape đúng một lần.
-- `SyncService` — nghiệp vụ: report actor-aware, push/pushScript/dismiss, serialize mutation, validate dùng chung, audit log, hash SHA-256.
-- `ScriptSyncApi` — REST `UnprotectedRootAction` tại `/script-sync-api/*`; xác thực admin hoặc device, phân quyền endpoint, mutation chỉ POST, validate JSON/kích thước, `enroll`, `revoke`.
-- `SyncDashboard` (ManagementLink) — trang tại `/manage/script-sync/` với enrollment, trang mã một lần, bảng/revoke device, filter, prune, diff chi tiết và push/dismiss.
+- `ScriptValidator` — Groovy/CPS compile + Declarative validation (reflection tới `CpsGroovyShellFactory`/`Converter.scriptToPipelineDef`), fail-closed khi thiếu `pipeline-model-definition`.
+- `ScriptVersion` — model history từng job (id, revision, script, hash, actor, timestamp, source, validationSkipped, rollbackOfVersionId, scriptChars).
+- `SyncService` — nghiệp vụ: report actor-aware, push/pushScript/dismiss, export/import, history/rollback/settings, serialize mutation, validate, audit log, hash SHA-256, history store/prune.
+- `ScriptSyncApi` — REST `UnprotectedRootAction` tại `/script-sync-api/*`; xác thực admin hoặc device, phân quyền endpoint (device chỉ `jobs/status/pull/report`), mutation chỉ POST, validate JSON/kích thước, `enroll`, `revoke`, `export`, `import`, `history`, `rollback`; map status → HTTP (`422`, `500`, ...).
+- `SyncDashboard` (ManagementLink) — trang tại `/manage/script-sync/` với enrollment, trang mã một lần, bảng/revoke device, filter, prune, diff chi tiết, push/dismiss, mục Version history + settings; trang `/manage/script-sync/history/?job=...` với diff/compare và rollback form (CSRF + confirm).
 - `SyncBannerDecorator` (PageDecorator) — banner toàn trang, chỉ hiển thị cho admin.
 - `SyncActionFactory` + `SyncBadgeAction` — link "Script Sync (n)" trên từng job, chỉ đếm change actionable.
 - `watcher/setup.ps1` — wizard đăng ký thiết bị trên Windows (token DPAPI, backup config, kiểm tra kết nối).
-- `watcher/watcher.ps1` — FileSystemWatcher + máy trạng thái 2 chiều có lưu state (report/pull/conflict/dismiss), xác thực device token hoặc legacy Basic, mapping đệ quy, lần chạy đầu an toàn.
+- `watcher/watcher.ps1` — FileSystemWatcher + máy trạng thái 2 chiều có lưu state (report/pull/conflict/dismiss), xác thực device token hoặc legacy Basic, mapping đệ quy, lần chạy đầu an toàn; version 2.1.0.
+- `watcher/script-sync-cli.ps1` — helper dùng chung cho admin CLI: resolve config/tham số, Basic auth từ biến môi trường, HTTP JSON, ghi file atomic.
+- `watcher/export.ps1` / `watcher/import.ps1` — export/import job inline (manifest, safe path, conflict/backup, dry-run, createMissing, skipValidation); `watcher/tests/` chứa parse check và simulation harness.
 - `build.ps1` / `build.bat` — build một lệnh, xuất artifact `.hpi` có version trong `target/` và `dist/`.

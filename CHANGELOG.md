@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-22
+
+Inline pipeline management: export/import, validation, version history and rollback (Phase B).
+
+### Added
+
+- Admin-only inline export API (`GET /script-sync-api/export`, paged cursor) and import API (`POST /script-sync-api/import`, `dryRun`, `createMissing`, `skipValidation`) with unsupported-job reporting.
+- `watcher/export.ps1`, `watcher/import.ps1`, shared `watcher/script-sync-cli.ps1`, and `watcher/config.admin.sample.json`; admin CLI tokens are read from environment variables only.
+- Script validation (`ScriptValidator`: Groovy/CPS compile plus Declarative Pipeline validation, fail-closed when the Declarative plugin is missing) before push, direct push, import, and rollback.
+- Durable per-job script history (`ScriptVersion`: baseline plus applied versions, configurable retention limits), `GET /script-sync-api/history`, and `POST /script-sync-api/rollback`.
+- Dashboard **Version history** section with retention settings form, per-job history page with unified and side-by-side diffs, and rollback form with confirmation and CSRF.
+- Admin `skipValidation` override in API (`?skipValidation=true`), change detail checkbox, history page rollback checkbox, and `import.ps1 -SkipValidation`.
+- PowerShell parse checks and an export/import simulation harness under `watcher/tests/`.
+
+### Changed
+
+- API maps `VALIDATION_FAILED` to `422` and `ERROR` to `500`; push/direct-push/import/rollback validate and record history; pending changes are reconciled on import/rollback.
+- Watcher version bumped to **2.1.0**; Maven builds `pipeline-script-sync-2.1.0.hpi` and `dist/` keeps 1.0.0 and 2.0.0 alongside 2.1.0.
+- Dashboard change detail shows validation failures and keeps the change actionable until fixed or overridden.
+
+### Security
+
+- New endpoints (`export`, `import`, `history`, `rollback`) require admin auth; device tokens receive `403 FORBIDDEN`.
+- History baseline actor is fixed `system`; applied versions record the authenticated admin actor; validation failures never enter history.
+- Import only updates existing inline pipeline jobs; new jobs are created only with `createMissing` under an existing modifiable folder and default to sandbox `true`; non-pipeline and non-inline jobs are never overwritten.
+- Scripts are never logged in full.
+
+### Upgrade notes
+
+- Backward compatible with 2.0.0 watchers and existing plugin XML; history storage and default retention limits (50 versions/job, 16 MiB total, 90 days) load automatically.
+- `pipeline-model-definition` is optional at runtime but required for Declarative validation; without it validation fails closed unless an admin uses the override.
+- `dist/` keeps 1.0.0 and 2.0.0 alongside `dist/pipeline-script-sync-2.1.0.hpi`.
+
 ## [2.0.0] - 2026-12-17
 
 Device onboarding and safer first-run sync (Phase A).
