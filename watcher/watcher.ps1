@@ -36,7 +36,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-$watcherVersion = '2.0.0'
+$watcherVersion = '2.1.0'
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 function Test-LoopbackHost {

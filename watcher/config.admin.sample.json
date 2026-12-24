@@ -1,0 +1,5 @@
+{
+  "JenkinsUrl": "https://jenkins.example.com/jenkins",
+  "UserId": "admin",
+  "ApiTokenEnv": "JENKINS_API_TOKEN"
+}
