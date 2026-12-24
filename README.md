@@ -18,6 +18,64 @@ A prebuilt, versioned plugin is included at [`dist/pipeline-script-sync-2.1.0.hp
 
 ---
 
+## How it works
+
+```text
+                         JENKINS CONTROLLER (plugin 2.1.0)
+  +----------------------------------------------------------------------------------+
+  |  REST API  /script-sync-api/*                                                    |
+  |    Admin (session or Basic user:API_TOKEN):                                      |
+  |      jobs  status  pull  report  push  dismiss  enroll  revoke                    |
+  |      export  import  history  rollback                                          |
+  |    Device (X-Script-Sync-Token: pss_...):                                        |
+  |      jobs  status  pull  report   (everything else -> 403 FORBIDDEN)              |
+  |                                                                                  |
+  |  SyncService                                                                     |
+  |    report  --> PendingChange (PENDING / STALE / APPLIED / DISMISSED)             |
+  |    push / direct-push / import / rollback                                        |
+  |       |--> ScriptValidator: Groovy/CPS compile + Declarative model check         |
+  |       |       fail -> 422 VALIDATION_FAILED (nothing applied, no history)        |
+  |       |       admin override skipValidation=true / checkbox / -SkipValidation   |
+  |       |--> apply script to CpsFlowDefinition (sandbox setting preserved)         |
+  |       |--> reconcile pending changes for that job                                |
+  |       +--> ScriptVersion history per job                                        |
+  |              baseline (system) + applied push/import/rollback + prune            |
+  |                                                                                  |
+  |  Dashboard  /manage/script-sync/  (+ /history/?job=...)                          |
+  |    device enroll/revoke | diff review | push/dismiss | history settings          |
+  |    per-job history: select versions, unified/side-by-side diff, rollback+confirm  |
+  |                                                                                  |
+  |  Persistence: $JENKINS_HOME/plugins/pipeline-script-sync.xml                    |
+  |    pending changes, devices, enrollment code hash, history, history settings     |
+  +----------------------------------------------------------------------------------+
+        ^                                  ^                              ^
+        | device token (X-Script-Sync-Token) | admin Basic auth              | admin Basic auth
+        | HTTPS recommended                | JENKINS_API_TOKEN env          | JENKINS_API_TOKEN env
+        |                                  |                              |
+  +-----+----------------+     +-----------+-----------------+    +-------+----------------------+
+  | watcher/setup.ps1    |     | watcher/watcher.ps1         |    | watcher/export.ps1           |
+  | one-time enroll code |     | watches WatchFolder         |    | GET /export (paged)          |
+  | writes config.json   |     | local .groovy files         |    | writes .groovy tree +        |
+  | DPAPI token file     |     | report / pull / conflict    |    | script-sync-export.json      |
+  | (not portable)       |     | (VS Code diff on conflict)  |    | (conflicts need -Force backup)
+  +----------------------+     +-----------------------------+    | watcher/import.ps1           |
+                                                                  | POST /import (dryRun,        |
+                                                                  | createMissing, skipValidation)
+                                                                  +------------------------------+
+```
+
+### End-to-end flows
+
+1. **One-time device setup.** Admin opens **Manage Jenkins → Script Sync**, generates a one-time enrollment code, and runs `watcher/setup.ps1`. The wizard posts the code to `/script-sync-api/enroll`, receives a device token once, encrypts it with Windows DPAPI into `<config>.token`, and writes `config.json`. Existing 1.0.0 configs with `UserId` + `ApiTokenEnv` still work (legacy Basic auth).
+2. **Local edit → review → apply.** `watcher.ps1` detects a local `.groovy` edit and calls `POST /report`. Jenkins creates/refreshes a `PendingChange` for review. Admin opens the dashboard change detail (side-by-side + unified diff) and clicks **Push to Jenkins** (or API `POST /push`) or **Dismiss**. Push validates the script first; valid scripts are applied, pending changes reconciled, and a history version recorded. Errors show `VALIDATION_FAILED` and leave the change actionable.
+3. **Jenkins-side edit → local pull.** If Jenkins changes first, the watcher detects the hash difference and calls `GET /pull`, then updates the local file (keeping its UTF-8 BOM). Watcher never silently overwrites a differing local edit.
+4. **Conflict.** If both local and Jenkins scripts changed, the watcher marks a conflict and opens `code --diff` once per revision pair for manual resolution. It does not push automatically.
+5. **Bulk export/import.** `export.ps1` pages through `GET /export`, writes all inline jobs as nested `.groovy` files plus `script-sync-export.json`, and reports non-inline jobs as `unsupported`. `import.ps1` walks a source folder, applies the manifest mapping (or derives job names from relative paths), optionally checks `-DryRun`, and sends each file to `POST /import`. Only existing inline jobs update by default; `-CreateMissing` creates missing jobs only inside existing folders with sandbox `true`.
+6. **History and rollback.** Every successful push/import/rollback records a `ScriptVersion` (actor = authenticated admin). Report records only one `baseline` snapshot (`actor=system`) per job. Admin opens `/manage/script-sync/history/?job=<job>` to compare any two versions or a version vs current Jenkins script, and rolls back with confirmation + CSRF. Rollback validates, applies, reconciles pending changes, and records a new `rollback` version referencing the target. Retention settings (default 50 versions/job, 16 MiB total, 90 days) prune old versions.
+7. **Security boundary.** Devices can only read/report (`jobs`, `status`, `pull`, `report`); admin-only endpoints and the dashboard require `ADMINISTER`. Tokens/codes stored as SHA-256 hashes only; raw tokens never logged or written to plugin XML.
+
+---
+
 ## Repository layout
 
 ```
@@ -288,9 +346,11 @@ powershell -ExecutionPolicy Bypass -File .\watcher\import.ps1 `
 
 1. Edit `deploy.groovy` in `WatchFolder` → the watcher prints `[report]` → Jenkins shows a red banner (to admins): *"N local pipeline script change(s) awaiting review"*.
 2. Open **Manage Jenkins → Script Sync**. Each row shows the job, status (`PENDING` / `STALE` / `APPLIED` / `DISMISSED`), reporter, formatted time, local file and a **View diff** link. You can filter by status and prune expired terminal entries.
-3. Click **View diff** to inspect the side-by-side diff and unified diff, then click **Push to Jenkins** or **Dismiss**. Both actions require confirmation, use a CSRF crumb, and show the result (`APPLIED`, `STALE`, `NOT_ACTIONABLE`, `ERROR`, `DISMISSED`, ...) on the page.
+3. Click **View diff** to inspect the side-by-side diff and unified diff, then click **Push to Jenkins** or **Dismiss**. Both actions require confirmation, use a CSRF crumb, and show the result (`APPLIED`, `STALE`, `NOT_ACTIONABLE`, `VALIDATION_FAILED`, `ERROR`, `DISMISSED`, ...) on the page.
 4. **Push is rejected safely (`STALE`)** if the Jenkins script changed after the change was reported — the diff is recomputed against the latest script so neither side silently loses changes.
-5. Action buttons are hidden once a change is terminal (`APPLIED` / `DISMISSED`). Jobs with actionable changes show a **Script Sync (n)** action link next to the job name.
+5. **Validation runs before apply.** Invalid Groovy/CPS or Declarative scripts return `422 VALIDATION_FAILED` with line/column details, stay actionable, and are not recorded in history. Admins can tick **Skip script validation (admin override)** on the change detail when they intentionally need to bypass validation.
+6. Successful pushes record a `ScriptVersion` (`actor` = authenticated admin) and reconcile pending changes; the dashboard's **Version history** section links each job to `/manage/script-sync/history/?job=<job>` for diffs and rollback.
+7. Action buttons are hidden once a change is terminal (`APPLIED` / `DISMISSED`). Jobs with actionable changes show a **Script Sync (n)** action link next to the job name.
 
 > **Sandbox note:** Pushing a script keeps the target job's existing `CpsFlowDefinition` sandbox setting. If a job is configured as non-sandboxed (trusted), pushing a script means that script will run without sandbox on the next build. Restrict `ADMINISTER` and API tokens carefully and review diffs before pushing.
 
@@ -302,7 +362,7 @@ Base path: `/script-sync-api`
 
 Two credential types are accepted:
 
-- **Admin:** Jenkins session or HTTP Basic auth with a Jenkins user and API token. Admin requests keep every 1.0.0 behavior and can reach every endpoint.
+- **Admin:** Jenkins session or HTTP Basic auth with a Jenkins user and API token. Admin requests can reach every endpoint (including 2.1.0 `export`, `import`, `history`, `rollback`).
 - **Device token:** `X-Script-Sync-Token: pss_...` header returned once by `/script-sync-api/enroll`. Device tokens can only call `GET /jobs`, `GET /status`, `GET /pull`, and `POST /report`; all other endpoints (`push`, `dismiss`, `revoke`, `export`, `import`, `history`, `rollback`) return `403 FORBIDDEN`.
 
 `POST /script-sync-api/enroll` is unauthenticated by design; the one-time enrollment code is the credential. No other endpoint accepts anonymous access; requests with neither an admin session/Basic auth nor a valid device header keep Jenkins's `403` response. Admin authentication wins when both are present.
@@ -366,7 +426,7 @@ Combined with `code --diff` launched by the watcher during conflicts, this gives
 | `setup.ps1` says the token file cannot be decrypted | The DPAPI token file was copied from another Windows user or machine. Run `setup.ps1` again on this machine with a new enrollment code. |
 | `setup.ps1` reports `INVALID_CODE` | The code is expired (15 minutes), already used, or replaced by a newer code. Generate a new code and retry. |
 | `setup.ps1` reports `DEVICE_LIMIT_REACHED` | 100 devices are enrolled and none are revoked. Revoke an unused device in the dashboard and generate a new code. |
-| `setup.ps1` reports the Script Sync API was not found | `JenkinsUrl` is missing the context path (for example `/jenkins`) or plugin 2.0.0 is not installed. |
+| `setup.ps1` reports the Script Sync API was not found | `JenkinsUrl` is missing the context path (for example `/jenkins`) or the plugin (2.0.0+) is not installed. |
 | Watcher skips a job (`[skip] ... is not inline`) | The job uses "Pipeline script from SCM"; the plugin supports inline Pipeline scripts only. |
 | Watcher logs `[skip] job '...' does not exist on Jenkins; not creating it.` | The mapped job does not exist. Create the job in Jenkins or fix `JobMap`; the watcher never creates jobs. |
 | Watcher returns 404 | `JenkinsUrl` is missing the context path (for example `/jenkins`) or the job name in `JobMap` is wrong. Nested files derive `folder/sub/job` from the relative path. |
@@ -374,7 +434,14 @@ Combined with `code --diff` launched by the watcher during conflicts, this gives
 | Watcher does not see changes | Files must be under `WatchFolder` with the `.groovy` extension. Directory junctions/symlinks are skipped (one warning per session). Delete/rename events also trigger reconciliation. |
 | Watcher repeats old local edits after dismiss | This is intentional: a dismissed local revision is kept locally and not re-reported until the file changes again. |
 | Watcher cannot find config / token | Ensure `watcher\config.json` and the `TokenFile` it names exist; for legacy configs ensure the environment variable named by `ApiTokenEnv` is set in the current terminal. |
-| First run reports a difference instead of pushing | Expected in 2.0.0: the watcher never pushes on first contact. Review the pending change in **Manage Jenkins → Script Sync**, or use `-InitialPull` for startup files if Jenkins is authoritative. |
+| First run reports a difference instead of pushing | Expected in 2.0.0+: the watcher never pushes on first contact. Review the pending change in **Manage Jenkins → Script Sync**, or use `-InitialPull` for startup files if Jenkins is authoritative. |
+| Push/import/rollback returns `422 VALIDATION_FAILED` | Script failed Groovy/CPS compile or Declarative validation. Read `errors` (`message`, `line`, `column`, `source`), fix the script, or use admin override `skipValidation=true` / dashboard checkbox / `import.ps1 -SkipValidation`. |
+| Declarative validation says plugin unavailable | Install `pipeline-model-definition` on Jenkins (validation fails closed without it), or override as admin after reviewing the risk. |
+| `export.ps1` exits 1 with `[conflict]` | Local `.groovy` differs from Jenkins. Reconcile manually and rerun, or use `-Force` (writes a `.bak-<timestamp>` copy before overwriting). |
+| `import.ps1` exits 1 with `[skip] ... (job-not-found)` | Target job does not exist. Create it first or use `-CreateMissing` (creates only under an existing modifiable folder, sandbox `true`). |
+| `import.ps1` returns 409 `parent-folder-not-found` | Parent folder does not exist on Jenkins; the plugin never creates folders automatically. Create the folder first, then import. |
+| `export.ps1`/`import.ps1` rejects device-token config | Admin CLI scripts require `UserId` + `JENKINS_API_TOKEN` (admin Basic auth), not `TokenFile`. Use `watcher/config.admin.sample.json`; tokens are never passed on the command line. |
+| History empty after reporting | Report stores only one baseline (`system`, `baseline`) per job; proposed scripts are not history versions. Applied versions appear only after successful push/direct-push/import/rollback. |
 | `java` or `mvn` not found when building | Install JDK 17+ and Maven 3.9+, or set `JAVA_HOME` / `MAVEN_HOME`; `build.ps1` also tries `%USERPROFILE%\tools\env.ps1` if present. |
 | Maven runs out of memory | Use a larger page file, run `mvn -DforkCount=0` for tests, or add `-XX:+UseSerialGC` to `MAVEN_OPTS`. |
 
@@ -382,15 +449,15 @@ Combined with `code --diff` launched by the watcher during conflicts, this gives
 
 ## 7. Code overview
 
-- `PluginImpl` — persists pending changes, enrolled devices, and the active enrollment code to `$JENKINS_HOME/plugins/pipeline-script-sync.xml` (XStream); batched saves and bounded storage.
+- `PluginImpl` — persists pending changes, enrolled devices, active enrollment code, per-job version history, and history retention settings to `$JENKINS_HOME/plugins/pipeline-script-sync.xml` (XStream); batched saves, bounded storage, prune-on-save.
 - `PendingChange` / `ChangeStatus` — model and lifecycle `PENDING → APPLIED | DISMISSED | STALE`.
 - `SyncDevice` / `EnrollmentCode` — persisted device metadata (token hash, revocation) and one-time code metadata (code hash, expiry, consumption); no raw secrets.
 - `SyncActor` — admin or device principal passed to `SyncService`.
 - `SyncAuthService` — enrollment code generation, hashing, enrollment, device authentication, revocation, failure throttling, and cleanup.
 - `ScriptSyncCrumbExclusion` — exempts `/script-sync-api/*` from browser CSRF crumbs.
 - `DiffService` — unified and side-by-side diffs (`java-diff-utils`); raw text segments escaped once by Jelly.
-- `SyncService` — business logic: actor-aware report, push/pushScript/dismiss, serialized mutations, validation, audit logs, SHA-256 conflict hashes.
-- `ScriptSyncApi` — REST `UnprotectedRootAction` mounted at `/script-sync-api/*`; admin or device auth, endpoint capabilities, POST-only mutations and JSON/size validation, `enroll`, and `revoke`.
+- `SyncService` — business logic: actor-aware report, push/pushScript/dismiss, export/import, history/rollback/history settings, serialized mutations, validation, audit logs, SHA-256 conflict hashes.
+- `ScriptSyncApi` — REST `UnprotectedRootAction` mounted at `/script-sync-api/*`; admin or device auth, endpoint capabilities (device only `jobs/status/pull/report`), POST-only mutations and JSON/size validation, `enroll`, `revoke`, `export`, `import`, `history`, `rollback`, and status-to-HTTP mapping (`422`/`500`/...).
 - `ScriptValidator` — Groovy/CPS compile and Declarative Pipeline validation (fail-closed when `pipeline-model-definition` is absent).
 - `ScriptVersion` — persisted per-job history entry (revision, source, actor, hashes, validation-skipped flag, rollback link).
 - `SyncDashboard` — `ManagementLink` page at `/manage/script-sync/` with device enrollment, one-time code page, device table/revoke, filters, prune, detail diff, push/dismiss actions, version history/settings, and per-job history page with diffs and rollback.

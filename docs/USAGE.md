@@ -8,7 +8,7 @@
 - Sửa script trên Jenkins → watcher **tự pull** về file local.
 - Cả hai bên cùng sửa → **conflict**: watcher mở `code --diff` trong VS Code để giải quyết thủ công (chỉ mở một lần cho mỗi cặp revision xung đột).
 
-Artifact plugin đã build sẵn, có version: [`dist/pipeline-script-sync-2.1.0.hpi`](../dist/pipeline-script-sync-2.1.0.hpi). Các bản [`dist/pipeline-script-sync-2.0.0.hpi`](../dist/pipeline-script-sync-2.0.0.hpi) và [`dist/pipeline-script-sync-1.0.0.hpi`](../dist/pipeline-script-sync-1.0.0.hpi) vẫn được giữ cho cài đặt cũ. Xem lịch sử thay đổi tại [`CHANGELOG.md`](../CHANGELOG.md).
+Artifact plugin đã build sẵn, có version: [`dist/pipeline-script-sync-2.1.0.hpi`](../dist/pipeline-script-sync-2.1.0.hpi). Các bản [`dist/pipeline-script-sync-2.0.0.hpi`](../dist/pipeline-script-sync-2.0.0.hpi) và [`dist/pipeline-script-sync-1.0.0.hpi`](../dist/pipeline-script-sync-1.0.0.hpi) vẫn được giữ cho cài đặt cũ. Xem lịch sử thay đổi tại [`CHANGELOG.md`](../CHANGELOG.md) và sơ đồ luồng hoạt động chi tiết tại [`README.md` mục How it works](../README.md#how-it-works).
 
 ## 1. Thành phần
 
