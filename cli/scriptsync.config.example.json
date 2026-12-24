@@ -1,0 +1,14 @@
+{
+  "jenkinsUrl": "http://localhost:8080/jenkins",
+  "userId": "admin",
+  "apiTokenEnv": "JENKINS_API_TOKEN",
+  "tokenEnv": "",
+  "tokenFile": ".scriptsync/token",
+  "stateDir": ".scriptsync",
+  "jobs": {
+    "pipelines/team/deploy.groovy": "team/deploy",
+    "pipelines/folder/build.groovy": "folder/build-job"
+  },
+  "pollIntervalMs": 5000,
+  "lockStaleMs": 300000
+}
