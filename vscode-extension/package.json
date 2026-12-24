@@ -1,0 +1,76 @@
+{
+  "name": "pipeline-script-sync",
+  "displayName": "Pipeline Script Sync",
+  "description": "Thin VS Code wrapper around the Pipeline Script Sync CLI (pull, push, diff, report, status).",
+  "version": "2.2.0",
+  "publisher": "pipeline-script-sync",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onCommand:scriptSync.pull",
+    "onCommand:scriptSync.push",
+    "onCommand:scriptSync.diff",
+    "onCommand:scriptSync.diffPreview",
+    "onCommand:scriptSync.report",
+    "onCommand:scriptSync.status"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "scriptSync.pull",
+        "title": "Script Sync: Pull"
+      },
+      {
+        "command": "scriptSync.push",
+        "title": "Script Sync: Push"
+      },
+      {
+        "command": "scriptSync.diff",
+        "title": "Script Sync: Diff"
+      },
+      {
+        "command": "scriptSync.diffPreview",
+        "title": "Script Sync: Diff Preview"
+      },
+      {
+        "command": "scriptSync.report",
+        "title": "Script Sync: Report Change"
+      },
+      {
+        "command": "scriptSync.status",
+        "title": "Script Sync: Status"
+      }
+    ],
+    "configuration": {
+      "title": "Pipeline Script Sync",
+      "properties": {
+        "scriptSync.cliPath": {
+          "type": "string",
+          "default": "node",
+          "description": "Path to the node executable or a scriptsync wrapper (.cmd/.bat/.sh). Defaults to node."
+        },
+        "scriptSync.cliScript": {
+          "type": "string",
+          "default": "cli/scriptsync.js",
+          "description": "Path to cli/scriptsync.js, relative to the workspace folder (used when cliPath is node)."
+        },
+        "scriptSync.configPath": {
+          "type": "string",
+          "default": ".scriptsync.json",
+          "description": "Path to the scriptsync JSON config, relative to the workspace folder."
+        },
+        "scriptSync.job": {
+          "type": "string",
+          "default": "",
+          "description": "Default Jenkins job full name. When empty the extension prompts with the configured jobs mapping."
+        }
+      }
+    }
+  }
+}
