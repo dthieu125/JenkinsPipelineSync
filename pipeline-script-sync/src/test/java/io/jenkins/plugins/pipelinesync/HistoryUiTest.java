@@ -139,4 +139,38 @@ public class HistoryUiTest {
         HtmlPage missing = admin().goTo("manage/script-sync/history/?job=does-not-exist");
         assertEquals(200, missing.getWebResponse().getStatusCode());
     }
+
+    @Test
+    public void invalidPushOnChangeDetailShowsValidationErrorAndKeepsChangeActionable() throws Exception {
+        createJob("ui-invalid");
+        String invalid = "node {\n  echo 'broken'\n";
+        JSONObject report;
+        try (hudson.security.ACLContext ignored = hudson.security.ACL.as2(
+                hudson.model.User.getById("admin", true).impersonate2())) {
+            report = SyncService.report("ui-invalid", invalid, "x.groovy", null, "admin");
+        }
+        String id = report.getString("id");
+        JenkinsRule.WebClient admin = admin();
+        HtmlPage detail = admin.goTo("manage/script-sync/change/" + id + "/");
+        assertNotNull(detail.getFirstByXPath("//form[@name='push']//input[@type='checkbox'][@name='skipValidation']"));
+        assertNotNull(detail.getFirstByXPath("//form[@name='push']//input[@name='cr1' or @name='Jenkins-Crumb']"));
+
+        HtmlForm push = detail.getFormByName("push");
+        HtmlButton submit = push.getFirstByXPath(".//button[@type='submit']");
+        HtmlPage after = submit.click();
+        assertEquals(200, after.getWebResponse().getStatusCode());
+        assertNotNull(after.getFirstByXPath("//div[contains(@class,'script-sync-alert-error')]"));
+        assertTrue(after.getWebResponse().getContentAsString().contains("VALIDATION_FAILED"));
+        assertEquals(ChangeStatus.PENDING, PluginImpl.get().get(id).getStatus());
+        assertEquals(V1, SyncService.currentScript(SyncService.findJob("ui-invalid")));
+
+        HtmlPage detailAgain = admin.goTo("manage/script-sync/change/" + id + "/");
+        HtmlForm forced = detailAgain.getFormByName("push");
+        ((org.htmlunit.html.HtmlCheckBoxInput) forced.getInputByName("skipValidation")).setChecked(true);
+        HtmlButton forceSubmit = forced.getFirstByXPath(".//button[@type='submit']");
+        HtmlPage applied = forceSubmit.click();
+        assertEquals(200, applied.getWebResponse().getStatusCode());
+        assertEquals(ChangeStatus.APPLIED, PluginImpl.get().get(id).getStatus());
+        assertEquals(invalid, SyncService.currentScript(SyncService.findJob("ui-invalid")));
+    }
 }

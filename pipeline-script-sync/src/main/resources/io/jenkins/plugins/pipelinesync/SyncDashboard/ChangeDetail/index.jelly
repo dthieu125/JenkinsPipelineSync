@@ -55,6 +55,10 @@
         <j:if test="${it.actionable}">
           <f:form method="post" action="push" name="push" class="script-sync-inline-form">
             <input type="hidden" name="${h.getCrumbRequestField()}" value="${h.getCrumb(request)}" />
+            <label class="script-sync-skip-validation">
+              <input type="checkbox" name="skipValidation" value="true" />
+              Skip script validation (admin override)
+            </label>
             <button type="submit" class="jenkins-button jenkins-button--primary"
                     onclick="return confirm('Push this script to Jenkins?');">Push to Jenkins</button>
           </f:form>

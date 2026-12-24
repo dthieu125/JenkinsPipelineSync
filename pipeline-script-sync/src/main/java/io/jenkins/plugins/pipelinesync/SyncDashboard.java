@@ -547,7 +547,9 @@ public class SyncDashboard extends ManagementLink {
         @POST
         public void doPush(StaplerRequest req, StaplerResponse rsp) throws IOException {
             SyncService.checkAdminPermission();
-            JSONObject result = SyncService.push(change.getId());
+            boolean skipValidation = "true".equalsIgnoreCase(
+                    String.valueOf(req.getParameter("skipValidation")).trim());
+            JSONObject result = SyncService.push(change.getId(), skipValidation);
             String detailUrl = req.getContextPath() + "/manage/" + URL + "/change/" + change.getId() + "/";
             redirect(rsp, detailUrl, result.optString("status"), result.optString("message"));
         }
