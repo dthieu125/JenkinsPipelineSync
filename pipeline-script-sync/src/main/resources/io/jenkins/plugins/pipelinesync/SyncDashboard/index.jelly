@@ -25,8 +25,17 @@
         </p>
         <f:form method="post" action="generateCode" name="generateCode" class="script-sync-inline-form">
           <input type="hidden" name="${h.getCrumbRequestField()}" value="${h.getCrumb(request)}" />
+          <label for="enrollScope">Job/folder scope (optional)</label>
+          <input type="text" id="enrollScope" name="scope"
+                 placeholder="team-a/*, shared/job (blank = all jobs)" />
           <button type="submit" class="jenkins-button jenkins-button--primary">Generate enrollment code</button>
         </f:form>
+        <p class="script-sync-muted">
+          Scope patterns restrict the device to matching jobs/folders:
+          <code>folder</code> (folder and descendants), <code>folder/*</code> (direct children),
+          <code>folder/**</code> (all descendants), or glob patterns. Blank keeps the legacy
+          all-jobs scope. Scope can be edited later per device below.
+        </p>
         <p>Setup command (run in the repository root):</p>
         <pre class="script-sync-command">${it.setupCommand}</pre>
         <p class="script-sync-muted">
@@ -43,7 +52,7 @@
               <thead>
                 <tr>
                   <th>Name</th><th>Device ID</th><th>Created</th><th>Created by</th>
-                  <th>Last used</th><th>Status</th><th>Action</th>
+                  <th>Last used</th><th>Scope</th><th>Status</th><th>Action</th>
                 </tr>
               </thead>
               <tbody>
@@ -54,6 +63,19 @@
                     <td>${it.formatTime(d.createdAt)}</td>
                     <td>${d.createdBy}</td>
                     <td>${it.formatLastUsed(d.lastUsedAt)}</td>
+                    <td>
+                      <span class="script-sync-device-scope">${d.scopeDisplay}</span>
+                      <j:if test="${!d.revoked}">
+                        <f:form method="post" action="saveDeviceScope" name="scope-${d.id}" class="script-sync-inline-form">
+                          <input type="hidden" name="${h.getCrumbRequestField()}" value="${h.getCrumb(request)}" />
+                          <input type="hidden" name="deviceId" value="${d.id}" />
+                          <input type="text" name="scopes" value="${d.scopeEditable}"
+                                 aria-label="Scope for ${it.displayName(d)}"
+                                 placeholder="blank = all jobs" />
+                          <button type="submit" class="jenkins-button">Save scope</button>
+                        </f:form>
+                      </j:if>
+                    </td>
                     <td>
                       <j:choose>
                         <j:when test="${d.revoked}">
@@ -142,6 +164,75 @@
           </j:otherwise>
         </j:choose>
       </section>
+      <section class="script-sync-drift">
+        <h2>Snapshots and drift</h2>
+        <p class="script-sync-muted">
+          Periodic snapshots record inline scripts in version history and flag jobs whose
+          script was changed outside report/push/import flows. Unacknowledged drift alerts:
+          <strong>${it.unacknowledgedDriftCount}</strong>. Last check: ${it.formatLastCheck(it.store.lastDriftCheckAt)}.
+        </p>
+        <div class="script-sync-toolbar">
+          <f:form method="post" action="driftCheck" name="driftCheck" class="script-sync-inline-form">
+            <input type="hidden" name="${h.getCrumbRequestField()}" value="${h.getCrumb(request)}" />
+            <button type="submit" class="jenkins-button">Check drift now</button>
+          </f:form>
+          <f:form method="post" action="snapshot" name="snapshot" class="script-sync-inline-form">
+            <input type="hidden" name="${h.getCrumbRequestField()}" value="${h.getCrumb(request)}" />
+            <button type="submit" class="jenkins-button jenkins-button--primary">Snapshot now</button>
+          </f:form>
+        </div>
+        <form method="post" action="saveDriftSettings" name="saveDriftSettings" class="script-sync-settings-form">
+          <input type="hidden" name="${h.getCrumbRequestField()}" value="${h.getCrumb(request)}" />
+          <label for="driftCheckIntervalMinutes">Drift/snapshot interval (minutes)</label>
+          <input type="text" id="driftCheckIntervalMinutes" name="driftCheckIntervalMinutes"
+                 value="${it.driftIntervalMinutes}" />
+          <span class="script-sync-muted">(${it.driftMinIntervalMinutes}-${it.driftMaxIntervalMinutes}, default 15)</span>
+          <button type="submit" class="jenkins-button jenkins-button--primary">Save interval</button>
+        </form>
+        <j:choose>
+          <j:when test="${empty(it.driftAlerts)}">
+            <p><em>No drift alerts recorded.</em></p>
+          </j:when>
+          <j:otherwise>
+            <table class="jenkins-table script-sync-table script-sync-drift-alerts" width="100%">
+              <thead>
+                <tr><th>Job</th><th>Expected hash</th><th>Actual hash</th><th>Detected</th>
+                    <th>Status</th><th>Action</th></tr>
+              </thead>
+              <tbody>
+                <j:forEach var="a" items="${it.driftAlerts}">
+                  <tr>
+                    <td><a href="${rootURL}/${it.getAlertJobUrl(a)}">${a.jobFullName}</a></td>
+                    <td><code title="${a.expectedHash}">${it.shortHash(a.expectedHash)}</code></td>
+                    <td><code title="${a.actualHash}">${it.shortHash(a.actualHash)}</code></td>
+                    <td>${it.formatTime(a.detectedAt)}</td>
+                    <td>
+                      <j:choose>
+                        <j:when test="${a.acknowledged}">
+                          <span class="script-sync-status">ACKNOWLEDGED</span>
+                          <j:if test="${it.hasAcknowledgedAt(a)}">
+                            <br/><span class="script-sync-muted">${it.formatTime(a.acknowledgedAt)} by ${a.acknowledgedBy}</span>
+                          </j:if>
+                        </j:when>
+                        <j:otherwise><span class="script-sync-status script-sync-status-stale">DRIFT</span></j:otherwise>
+                      </j:choose>
+                    </td>
+                    <td>
+                      <j:if test="${!a.acknowledged}">
+                        <f:form method="post" action="acknowledgeDrift" name="ackDrift-${a.id}" class="script-sync-inline-form">
+                          <input type="hidden" name="${h.getCrumbRequestField()}" value="${h.getCrumb(request)}" />
+                          <input type="hidden" name="alertId" value="${a.id}" />
+                          <button type="submit" class="jenkins-button">Acknowledge</button>
+                        </f:form>
+                      </j:if>
+                    </td>
+                  </tr>
+                </j:forEach>
+              </tbody>
+            </table>
+          </j:otherwise>
+        </j:choose>
+      </section>
       <p>
         <strong>${it.actionableCount}</strong> actionable change(s),
         ${it.totalCount} tracked in total.
@@ -167,7 +258,7 @@
           <table class="jenkins-table script-sync-table" width="100%">
             <thead>
               <tr>
-                <th>Job</th><th>Status</th><th>Reported</th><th>By</th><th>Local file</th><th></th>
+                <th>Job</th><th>Status</th><th>Reported</th><th>By</th><th>Local file</th><th>Review</th><th></th>
               </tr>
             </thead>
             <tbody>
@@ -178,6 +269,17 @@
                   <td>${it.formatTime(c.reportedAt)}</td>
                   <td>${c.reportedBy}</td>
                   <td><code>${c.localPath}</code></td>
+                  <td>
+                    <j:if test="${c.hasReviewMetadata()}">
+                      <j:if test="${c.branch != null and c.branch != ''}"><code>${c.branch}</code></j:if>
+                      <j:if test="${c.commitSha != null and c.commitSha != ''}">
+                        <br/><code title="${c.commitSha}">${c.shortCommit}</code>
+                      </j:if>
+                      <j:if test="${c.pullRequestUrl != null and c.pullRequestUrl != ''}">
+                        <br/><a href="${c.pullRequestUrl}" rel="noopener noreferrer" target="_blank">Pull request</a>
+                      </j:if>
+                    </j:if>
+                  </td>
                   <td>
                     <a class="jenkins-button" href="${rootURL}/manage/script-sync/change/${c.id}/">View diff</a>
                   </td>

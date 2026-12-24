@@ -15,6 +15,19 @@
         Reported by <strong>${it.change.reportedBy}</strong> at ${it.formatTime(it.change.reportedAt)} &#183;
         Local file: <code>${it.change.localPath}</code>
       </p>
+      <j:if test="${it.change.hasReviewMetadata()}">
+        <p class="script-sync-review-metadata">
+          <j:if test="${it.change.branch != null and it.change.branch != ''}">
+            Branch: <code>${it.change.branch}</code> &#183;
+          </j:if>
+          <j:if test="${it.change.commitSha != null and it.change.commitSha != ''}">
+            Commit: <code title="${it.change.commitSha}">${it.change.shortCommit}</code> &#183;
+          </j:if>
+          <j:if test="${it.change.pullRequestUrl != null and it.change.pullRequestUrl != ''}">
+            Pull request: <a href="${it.change.pullRequestUrl}" rel="noopener noreferrer" target="_blank">${it.change.pullRequestUrl}</a>
+          </j:if>
+        </p>
+      </j:if>
       <j:if test="${not it.actionable}">
         <p><em>This change is no longer actionable. Push/Dismiss buttons are disabled.</em></p>
       </j:if>
@@ -50,6 +63,63 @@
 
       <h2>Unified diff</h2>
       <pre class="script-sync-unified">${it.unified}</pre>
+
+      <j:if test="${it.actionable and it.threeWayAvailable}">
+        <section class="script-sync-merge">
+          <h2>Three-way merge</h2>
+          <p>
+            The Jenkins script changed after this change was reported. Combine the
+            local proposal with the current Jenkins script, choosing a side for each
+            conflicting hunk (base = reported Jenkins script).
+          </p>
+          <j:choose>
+            <j:when test="${empty(it.mergeConflicts)}">
+              <p>No conflicting hunks were found; the merged script applies cleanly.</p>
+              <f:form method="post" action="resolveMerge" name="resolveMerge" class="script-sync-inline-form">
+                <input type="hidden" name="${h.getCrumbRequestField()}" value="${h.getCrumb(request)}" />
+                <label class="script-sync-skip-validation">
+                  <input type="checkbox" name="skipValidation" value="true" />
+                  Skip script validation (admin override)
+                </label>
+                <button type="submit" class="jenkins-button jenkins-button--primary"
+                        onclick="return confirm('Apply the merged script to Jenkins?');">Resolve and apply</button>
+              </f:form>
+            </j:when>
+            <j:otherwise>
+              <f:form method="post" action="resolveMerge" name="resolveMerge" class="script-sync-merge-form">
+                <input type="hidden" name="${h.getCrumbRequestField()}" value="${h.getCrumb(request)}" />
+                <j:forEach var="c" items="${it.mergeConflicts}">
+                  <div class="script-sync-conflict">
+                    <h3>Conflict ${c.number} (base lines ${c.baseStartLine}-${c.baseEndLine})</h3>
+                    <table class="script-sync-conflict-table" width="100%">
+                      <thead><tr><th>Base (reported)</th><th>Local (proposed)</th><th>Remote (Jenkins)</th></tr></thead>
+                      <tbody><tr>
+                        <td><pre>${c.baseText}</pre></td>
+                        <td><pre>${c.localText}</pre></td>
+                        <td><pre>${c.remoteText}</pre></td>
+                      </tr></tbody>
+                    </table>
+                    <label><input type="radio" name="resolution-${c.index}" value="local" checked="checked" /> Use local</label>
+                    <label><input type="radio" name="resolution-${c.index}" value="remote" /> Use remote</label>
+                    <label><input type="radio" name="resolution-${c.index}" value="both" /> Use both (local then remote)</label>
+                    <label><input type="radio" name="resolution-${c.index}" value="base" /> Keep base</label>
+                  </div>
+                </j:forEach>
+                <label class="script-sync-skip-validation">
+                  <input type="checkbox" name="skipValidation" value="true" />
+                  Skip script validation (admin override)
+                </label>
+                <button type="submit" class="jenkins-button jenkins-button--primary"
+                        onclick="return confirm('Apply the resolved merge to Jenkins?');">Resolve and apply</button>
+              </f:form>
+            </j:otherwise>
+          </j:choose>
+          <details>
+            <summary>Merged preview (default: local wins on conflicts)</summary>
+            <pre class="script-sync-unified">${it.mergedPreview}</pre>
+          </details>
+        </section>
+      </j:if>
 
       <div class="script-sync-actions">
         <j:if test="${it.actionable}">

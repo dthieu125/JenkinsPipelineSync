@@ -10,6 +10,15 @@
         only once and expires at <strong>${it.formatTime(it.expiresAt)}</strong>.
       </p>
       <code class="script-sync-code">${it.code}</code>
+      <p>
+        Job scope:
+        <strong class="script-sync-code-scope">
+          <j:choose>
+            <j:when test="${it.allJobsScope}">all jobs</j:when>
+            <j:otherwise>${it.scopes}</j:otherwise>
+          </j:choose>
+        </strong>
+      </p>
       <h2>Setup command</h2>
       <p>Jenkins URL: <code>${it.jenkinsUrl}</code></p>
       <pre class="script-sync-command">${it.setupCommand}</pre>

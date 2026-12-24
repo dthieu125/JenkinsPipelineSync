@@ -640,9 +640,35 @@ public final class SyncService {
      */
     static JSONObject reportAs(SyncActor actor, String jobFullName, String proposedScript,
                                String localPath, String note) {
+        return reportAs(actor, jobFullName, proposedScript, localPath, note, null, null, null);
+    }
+
+    /**
+     * Report overload carrying optional Git review metadata (branch, commit SHA,
+     * pull request URL). Values are validated and stored on the pending change.
+     */
+    static JSONObject reportAs(SyncActor actor, String jobFullName, String proposedScript,
+                               String localPath, String note, String branch, String commitSha,
+                               String pullRequestUrl) {
         JSONObject invalid = validateJobAndScript(jobFullName, proposedScript);
         if (invalid != null) {
             return invalid;
+        }
+        if (actor == null) {
+            return error("FORBIDDEN", "authentication required");
+        }
+        if (actor.isDevice() && !actor.isJobAllowed(jobFullName.trim())) {
+            return error("FORBIDDEN", "device token is not scoped for job " + jobFullName.trim());
+        }
+        String cleanBranch;
+        String cleanCommit;
+        String cleanPrUrl;
+        try {
+            cleanBranch = normalizeBranch(branch);
+            cleanCommit = normalizeCommitSha(commitSha);
+            cleanPrUrl = normalizePullRequestUrl(pullRequestUrl);
+        } catch (IllegalArgumentException e) {
+            return error("BAD_REQUEST", e.getMessage());
         }
         synchronized (MUTATION_LOCK) {
             if (actor.isDevice()) {
@@ -651,11 +677,76 @@ public final class SyncService {
                         return new JSONObject().element("status", "UNAUTHORIZED")
                                 .element("message", "device is no longer active");
                     }
-                    return reportLocked(actor, jobFullName, proposedScript, localPath, note);
+                    return reportLocked(actor, jobFullName, proposedScript, localPath, note,
+                            cleanBranch, cleanCommit, cleanPrUrl);
                 }
             }
-            return reportLocked(actor, jobFullName, proposedScript, localPath, note);
+            return reportLocked(actor, jobFullName, proposedScript, localPath, note,
+                    cleanBranch, cleanCommit, cleanPrUrl);
         }
+    }
+
+    private static String normalizeBranch(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return null;
+        }
+        String value = raw.trim();
+        if (value.length() > 200) {
+            throw new IllegalArgumentException("branch exceeds 200 characters");
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (Character.isISOControl(c) || c == '\u2028' || c == '\u2029') {
+                throw new IllegalArgumentException("branch must not contain control characters");
+            }
+        }
+        return value;
+    }
+
+    private static String normalizeCommitSha(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return null;
+        }
+        String value = raw.trim().toLowerCase(java.util.Locale.ROOT);
+        if (value.length() < 7 || value.length() > 64) {
+            throw new IllegalArgumentException("commitSha must be 7 to 64 hex characters");
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+                throw new IllegalArgumentException("commitSha must be 7 to 64 hex characters");
+            }
+        }
+        return value;
+    }
+
+    private static String normalizePullRequestUrl(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return null;
+        }
+        String value = raw.trim();
+        if (value.length() > 512) {
+            throw new IllegalArgumentException("pullRequestUrl exceeds 512 characters");
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (Character.isISOControl(c) || Character.isWhitespace(c)) {
+                throw new IllegalArgumentException("pullRequestUrl must not contain whitespace or control characters");
+            }
+        }
+        try {
+            java.net.URI uri = java.net.URI.create(value);
+            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(java.util.Locale.ROOT);
+            if (!("http".equals(scheme) || "https".equals(scheme)) || uri.getHost() == null) {
+                throw new IllegalArgumentException("pullRequestUrl must be an http(s) URL");
+            }
+        } catch (IllegalArgumentException e) {
+            if (e.getMessage() != null && e.getMessage().startsWith("pullRequestUrl")) {
+                throw e;
+            }
+            throw new IllegalArgumentException("pullRequestUrl must be a valid http(s) URL");
+        }
+        return value;
     }
 
     /**
@@ -665,7 +756,7 @@ public final class SyncService {
      * admin-only entry points.
      */
     private static WorkflowJob findJobForActor(SyncActor actor, String jobFullName) {
-        if (actor.isDevice()) {
+        if (actor.isDevice() || !actor.isAdmin()) {
             try (ACLContext ignored = ACL.as2(ACL.SYSTEM2)) {
                 return findJob(jobFullName);
             }
@@ -675,13 +766,20 @@ public final class SyncService {
 
     /** Report body. Caller holds MUTATION_LOCK (and DEVICE_LOCK for devices). */
     private static JSONObject reportLocked(SyncActor actor, String jobFullName, String proposedScript,
-                                           String localPath, String note) {
+                                           String localPath, String note, String branch,
+                                           String commitSha, String pullRequestUrl) {
         String reporterId = actor.getReportedBy();
         JSONObject result = new JSONObject();
         WorkflowJob job = findJobForActor(actor, jobFullName);
         if (job == null) {
             return result.element("status", "JOB_NOT_FOUND")
                     .element("message", "no pipeline job named " + jobFullName);
+        }
+        if (actor.isDevice() && !actor.isJobAllowed(job.getFullName())) {
+            return error("FORBIDDEN", "device token is not scoped for job " + job.getFullName());
+        }
+        if (!actor.isDevice() && !actor.isAdmin() && !SyncPermissions.canConfigure(actor, job)) {
+            return error("FORBIDDEN", "Item/Configure permission is required for job " + job.getFullName());
         }
         String current = currentScript(job);
         if (current == null) {
@@ -777,6 +875,9 @@ public final class SyncService {
             change = new PendingChange(job.getFullName(), truncate(localPath, MAX_LOCAL_PATH_LENGTH),
                     currentHash, proposedHash, current, proposedScript, reporterId,
                     truncate(note, MAX_NOTE_LENGTH));
+            change.setBranch(branch);
+            change.setCommitSha(commitSha);
+            change.setPullRequestUrl(pullRequestUrl);
         } else {
             // Refresh mutates both stored script snapshots. Enforce the same
             // total-storage cap as the create path before touching the entry,
@@ -797,6 +898,9 @@ public final class SyncService {
             rebased = change.getStatus() == ChangeStatus.STALE;
             change.setLocalPath(truncate(localPath, MAX_LOCAL_PATH_LENGTH));
             change.setNote(truncate(note, MAX_NOTE_LENGTH));
+            change.setBranch(branch);
+            change.setCommitSha(commitSha);
+            change.setPullRequestUrl(pullRequestUrl);
             change.setReportedBy(reporterId);
             change.setOldScript(current);
             change.setBaseHash(currentHash);
@@ -823,6 +927,10 @@ public final class SyncService {
                 .element("jobFullName", job.getFullName()).element("created", created)
                 .element("rebased", rebased)
                 .element("baseHash", currentHash).element("proposedHash", proposedHash)
+                .element("branch", branch == null ? net.sf.json.JSONNull.getInstance() : branch)
+                .element("commitSha", commitSha == null ? net.sf.json.JSONNull.getInstance() : commitSha)
+                .element("pullRequestUrl", pullRequestUrl == null
+                        ? net.sf.json.JSONNull.getInstance() : pullRequestUrl)
                 .element("unifiedDiff", diff);
     }
 
@@ -834,7 +942,19 @@ public final class SyncService {
 
     public static JSONObject push(String changeId, boolean skipValidation) {
         checkAdminPermission();
-        String actorId = currentUserId();
+        return pushInternal(SyncActor.admin(currentUserId()), changeId, skipValidation);
+    }
+
+    /** Non-admin or admin push authorized by Item.CONFIGURE for the change's job. */
+    public static JSONObject pushForActor(SyncActor actor, String changeId, boolean skipValidation) {
+        if (actor == null || actor.isDevice()) {
+            return error("FORBIDDEN", "push requires an admin or item-scoped Jenkins user");
+        }
+        return pushInternal(actor, changeId, skipValidation);
+    }
+
+    private static JSONObject pushInternal(SyncActor actor, String changeId, boolean skipValidation) {
+        String actorId = actor.getUserId() == null ? currentUserId() : actor.getUserId();
         synchronized (MUTATION_LOCK) {
             JSONObject result = new JSONObject();
             PluginImpl store = PluginImpl.get();
@@ -847,9 +967,13 @@ public final class SyncService {
                 return result.element("status", "NOT_ACTIONABLE")
                         .element("message", "change is already " + change.getStatus());
             }
-            WorkflowJob job = findJob(change.getJobFullName());
+            WorkflowJob job = findJobForActor(actor, change.getJobFullName());
             if (job == null) {
                 return result.element("status", "JOB_NOT_FOUND").element("message", "job no longer exists");
+            }
+            if (!actor.isAdmin() && !SyncPermissions.canConfigure(actor, job)) {
+                return result.element("status", "FORBIDDEN")
+                        .element("message", "Item/Configure permission is required for job " + job.getFullName());
             }
             String current = currentScript(job);
             if (current == null) {
@@ -858,7 +982,8 @@ public final class SyncService {
             String currentHash = scriptHash(current);
             PluginImpl.ActionSnapshot snapshot = store.captureState();
             if (!currentHash.equals(change.getBaseHash())) {
-                change.setOldScript(current);
+                // Keep oldScript as the reported base for three-way merge; only
+                // the observed base hash and status move forward.
                 change.setBaseHash(currentHash);
                 change.setStatus(ChangeStatus.STALE);
                 store.putNoSave(change);
@@ -871,7 +996,8 @@ public final class SyncService {
                 }
                 JSONArray diff = toJsonLines(DiffService.unifiedDiff(current, change.getProposedScript(), 3));
                 return result.element("status", "STALE").element("jobFullName", job.getFullName())
-                        .element("message", "Jenkins-side script changed since the change was reported")
+                        .element("message", "Jenkins-side script changed since the change was reported;"
+                                + " use three-way merge to resolve")
                         .element("unifiedDiff", diff);
             }
             JSONObject validation = validateScriptOrFail(change.getProposedScript(), skipValidation);
@@ -901,7 +1027,7 @@ public final class SyncService {
                 return result.element("status", "ERROR")
                         .element("message", "script applied but failed to persist state: " + e.getMessage());
             }
-            LOGGER.info(() -> "Script Sync: user=" + actorId + " pushed change " + change.getId()
+            LOGGER.info(() -> "Script Sync: " + actor.getAuditLabel() + " pushed change " + change.getId()
                     + " to job " + job.getFullName() + " source=push old=" + oldHash + " new=" + newHash
                     + " version=" + version.getId() + " validationSkipped=" + skipValidation);
             return result.element("status", "APPLIED").element("jobFullName", job.getFullName())
@@ -918,17 +1044,44 @@ public final class SyncService {
 
     public static JSONObject pushScript(String jobFullName, String script, boolean skipValidation) {
         checkAdminPermission();
+        return pushScriptInternal(SyncActor.admin(currentUserId()), jobFullName, script,
+                skipValidation, null);
+    }
+
+    /** Admin direct push with optimistic concurrency check against a previously observed base hash. */
+    public static JSONObject pushScript(String jobFullName, String script, boolean skipValidation,
+                                        String expectedBaseHash) {
+        checkAdminPermission();
+        return pushScriptInternal(SyncActor.admin(currentUserId()), jobFullName, script,
+                skipValidation, expectedBaseHash);
+    }
+
+    /** Direct push for an item-scoped Jenkins user with optional optimistic concurrency. */
+    public static JSONObject pushScriptForActor(SyncActor actor, String jobFullName, String script,
+                                                boolean skipValidation, String expectedBaseHash) {
+        if (actor == null || actor.isDevice()) {
+            return error("FORBIDDEN", "direct push requires an admin or item-scoped Jenkins user");
+        }
+        return pushScriptInternal(actor, jobFullName, script, skipValidation, expectedBaseHash);
+    }
+
+    private static JSONObject pushScriptInternal(SyncActor actor, String jobFullName, String script,
+                                                 boolean skipValidation, String expectedBaseHash) {
         JSONObject invalid = validateJobAndScript(jobFullName, script);
         if (invalid != null) {
             return invalid;
         }
-        String actorId = currentUserId();
+        String actorId = actor.getUserId() == null ? currentUserId() : actor.getUserId();
         synchronized (MUTATION_LOCK) {
             JSONObject result = new JSONObject();
-            WorkflowJob job = findJob(jobFullName);
+            WorkflowJob job = findJobForActor(actor, jobFullName);
             if (job == null) {
                 return result.element("status", "JOB_NOT_FOUND")
                         .element("message", "no pipeline job named " + jobFullName);
+            }
+            if (!actor.isAdmin() && !SyncPermissions.canConfigure(actor, job)) {
+                return result.element("status", "FORBIDDEN")
+                        .element("message", "Item/Configure permission is required for job " + job.getFullName());
             }
             String current = currentScript(job);
             if (current == null) {
@@ -938,7 +1091,14 @@ public final class SyncService {
             String currentHash = scriptHash(current);
             String newHash = scriptHash(script);
             if (currentHash.equals(newHash)) {
-                return result.element("status", "UNCHANGED").element("jobFullName", job.getFullName());
+                return result.element("status", "UNCHANGED").element("jobFullName", job.getFullName())
+                        .element("scriptHash", currentHash);
+            }
+            String expected = expectedBaseHash == null ? null : expectedBaseHash.trim();
+            if (expected != null && !expected.isEmpty() && !expected.equals(currentHash)) {
+                return result.element("status", "CONFLICT").element("jobFullName", job.getFullName())
+                        .element("message", "Jenkins-side script changed since the base hash was observed")
+                        .element("currentHash", currentHash).element("expectedBaseHash", expected);
             }
             JSONObject validation = validateScriptOrFail(script, skipValidation);
             if (validation != null) {
@@ -967,12 +1127,373 @@ public final class SyncService {
                 return result.element("status", "ERROR")
                         .element("message", "script applied but failed to persist state: " + e.getMessage());
             }
-            LOGGER.info(() -> "Script Sync: user=" + actorId + " direct-pushed job " + job.getFullName()
+            LOGGER.info(() -> "Script Sync: " + actor.getAuditLabel() + " direct-pushed job " + job.getFullName()
                     + " source=direct-push old=" + currentHash + " new=" + newHash
                     + " version=" + version.getId() + " validationSkipped=" + skipValidation);
             return result.element("status", "APPLIED").element("jobFullName", job.getFullName())
                     .element("historyVersionId", version.getId())
+                    .element("validationSkipped", skipValidation)
+                    .element("scriptHash", newHash);
+        }
+    }
+
+    /** Validates a script without touching any job. */
+    public static JSONObject validateForActor(SyncActor actor, String jobFullName, String script) {
+        if (script == null || script.trim().isEmpty()) {
+            return error("BAD_REQUEST", "script is required");
+        }
+        if (script.length() > MAX_SCRIPT_LENGTH) {
+            return error("TOO_LARGE", "script exceeds " + MAX_SCRIPT_LENGTH + " characters");
+        }
+        if (actor == null || actor.isDevice()) {
+            return error("FORBIDDEN", "validation requires an admin or item-scoped Jenkins user");
+        }
+        if (!actor.isAdmin()) {
+            if (jobFullName == null || jobFullName.trim().isEmpty()) {
+                return error("FORBIDDEN", "jobFullName is required for non-admin validation");
+            }
+            WorkflowJob job = findJobForActor(actor, jobFullName.trim());
+            if (job == null || !SyncPermissions.canConfigure(actor, job)) {
+                return error("FORBIDDEN", "Item/Configure permission is required for job " + jobFullName.trim());
+            }
+        }
+        ScriptValidator.Result result = ScriptValidator.validate(script);
+        JSONObject out = new JSONObject().element("status", "OK").element("valid", result.isValid())
+                .element("declarative", result.isDeclarative())
+                .element("errors", result.errorsJson());
+        if (!result.isValid()) {
+            out.element("message", "script validation failed: " + result.summary());
+        }
+        return out;
+    }
+
+    /**
+     * Preview a three-way merge for a pending change: base=reported old script,
+     * local=proposed script, remote=current Jenkins script.
+     */
+    public static JSONObject mergePreview(String changeId) {
+        checkAdminPermission();
+        JSONObject result = new JSONObject();
+        PluginImpl store = PluginImpl.get();
+        PendingChange change = store == null ? null : store.get(changeId);
+        if (change == null) {
+            return result.element("status", "NOT_FOUND").element("message", "unknown change id " + changeId);
+        }
+        if (!PluginImpl.isActionable(change)) {
+            return result.element("status", "NOT_ACTIONABLE")
+                    .element("message", "change is already " + change.getStatus());
+        }
+        WorkflowJob job = findJob(change.getJobFullName());
+        if (job == null) {
+            return result.element("status", "JOB_NOT_FOUND").element("message", "job no longer exists");
+        }
+        String current = currentScript(job);
+        if (current == null) {
+            return result.element("status", "UNSUPPORTED").element("message", "job script is not inline");
+        }
+        String base = change.getOldScript() == null ? "" : change.getOldScript();
+        String local = change.getProposedScript() == null ? "" : change.getProposedScript();
+        MergeService.Result merge = MergeService.merge(base, local, current);
+        return result.element("status", "OK").element("id", change.getId())
+                .element("jobFullName", job.getFullName())
+                .element("changeStatus", change.getStatus().name())
+                .element("baseHash", scriptHash(base))
+                .element("localHash", scriptHash(local))
+                .element("remoteHash", scriptHash(current))
+                .element("baseMatchesRemote", base.equals(current))
+                .element("localMatchesRemote", local.equals(current))
+                .element("conflictCount", merge.getConflicts().size())
+                .element("conflicts", conflictsJson(merge))
+                .element("merged", merge.getMerged())
+                .element("mergedHash", scriptHash(merge.getMerged()));
+    }
+
+    private static JSONArray conflictsJson(MergeService.Result merge) {
+        JSONArray arr = new JSONArray();
+        for (MergeService.Conflict conflict : merge.getConflicts()) {
+            arr.add(new JSONObject()
+                    .element("index", conflict.getIndex())
+                    .element("baseStartLine", conflict.getBaseStartLine())
+                    .element("baseEndLine", conflict.getBaseEndLine())
+                    .element("base", toJsonLines(conflict.getBaseLines()))
+                    .element("local", toJsonLines(conflict.getLocalLines()))
+                    .element("remote", toJsonLines(conflict.getRemoteLines())));
+        }
+        return arr;
+    }
+
+    /**
+     * Applies a three-way merge with one resolution per conflict
+     * (local|remote|both|base). Records a merge history version.
+     */
+    public static JSONObject resolveMerge(String changeId, List<String> resolutions, boolean skipValidation) {
+        checkAdminPermission();
+        String actorId = currentUserId();
+        List<String> choices = new ArrayList<>();
+        if (resolutions != null) {
+            for (String raw : resolutions) {
+                try {
+                    choices.add(MergeService.normalizeChoice(raw));
+                } catch (IllegalArgumentException e) {
+                    return error("BAD_REQUEST", e.getMessage());
+                }
+            }
+        }
+        synchronized (MUTATION_LOCK) {
+            JSONObject result = new JSONObject();
+            PluginImpl store = PluginImpl.get();
+            PendingChange change = store == null ? null : store.get(changeId);
+            if (change == null) {
+                return result.element("status", "NOT_FOUND").element("message", "unknown change id " + changeId);
+            }
+            result.element("id", change.getId());
+            if (!PluginImpl.isActionable(change)) {
+                return result.element("status", "NOT_ACTIONABLE")
+                        .element("message", "change is already " + change.getStatus());
+            }
+            WorkflowJob job = findJob(change.getJobFullName());
+            if (job == null) {
+                return result.element("status", "JOB_NOT_FOUND").element("message", "job no longer exists");
+            }
+            String current = currentScript(job);
+            if (current == null) {
+                return result.element("status", "UNSUPPORTED").element("message", "job script is not inline");
+            }
+            String base = change.getOldScript() == null ? "" : change.getOldScript();
+            String local = change.getProposedScript() == null ? "" : change.getProposedScript();
+            MergeService.Result merge = MergeService.merge(base, local, current);
+            if (merge.getConflicts().size() != choices.size()) {
+                return result.element("status", "BAD_REQUEST")
+                        .element("message", "resolutions must contain one entry per conflict (expected "
+                                + merge.getConflicts().size() + ", got " + choices.size() + ")");
+            }
+            String merged = merge.render(choices);
+            String currentHash = scriptHash(current);
+            String mergedHash = scriptHash(merged);
+            PluginImpl.ActionSnapshot snapshot = store.captureState();
+            if (mergedHash.equals(currentHash)) {
+                markTerminal(change, ChangeStatus.APPLIED);
+                store.putNoSave(change);
+                try {
+                    store.save();
+                } catch (IOException e) {
+                    store.restoreState(snapshot);
+                    return result.element("status", "ERROR")
+                            .element("message", "failed to persist state: " + e.getMessage());
+                }
+                return result.element("status", "UNCHANGED").element("jobFullName", job.getFullName())
+                        .element("mergedHash", mergedHash);
+            }
+            JSONObject validation = validateScriptOrFail(merged, skipValidation);
+            if (validation != null) {
+                return validation.element("id", change.getId()).element("jobFullName", job.getFullName());
+            }
+            try {
+                applyScript(job, merged);
+            } catch (IOException e) {
+                rollbackJobScriptBestEffort(job, current);
+                return result.element("status", "ERROR").element("message", e.getMessage());
+            }
+            markTerminal(change, ChangeStatus.APPLIED);
+            store.putNoSave(change);
+            reconcileAfterPush(store, job, mergedHash);
+            ensureBaselineNoSave(store, job.getFullName(), current);
+            ScriptVersion version = appendVersionNoSave(store, job.getFullName(), merged,
+                    actorId, "merge", skipValidation, null);
+            try {
+                store.save();
+            } catch (IOException e) {
+                store.restoreState(snapshot);
+                rollbackJobScriptBestEffort(job, current);
+                return result.element("status", "ERROR")
+                        .element("message", "merged script applied but failed to persist state: " + e.getMessage());
+            }
+            JSONArray choiceArray = new JSONArray();
+            for (String choice : choices) {
+                choiceArray.add(choice);
+            }
+            LOGGER.info(() -> "Script Sync: user=" + actorId + " resolved merge for change " + change.getId()
+                    + " job=" + job.getFullName() + " source=merge old=" + currentHash + " new=" + mergedHash
+                    + " choices=" + choiceArray + " version=" + version.getId()
+                    + " validationSkipped=" + skipValidation);
+            return result.element("status", "APPLIED").element("jobFullName", job.getFullName())
+                    .element("historyVersionId", version.getId())
+                    .element("mergedHash", mergedHash)
+                    .element("resolutions", choiceArray)
                     .element("validationSkipped", skipValidation);
+        }
+    }
+
+    /** Admin-only drift alert list and periodic-check status. */
+    public static JSONObject driftStatus() {
+        checkAdminPermission();
+        PluginImpl store = PluginImpl.get();
+        if (store == null) {
+            return error("ERROR", "plugin not ready");
+        }
+        JSONArray alerts = new JSONArray();
+        for (DriftAlert alert : store.listDriftAlerts()) {
+            alerts.add(alertJson(alert));
+        }
+        return new JSONObject().element("status", "OK")
+                .element("lastCheckedAt", store.getLastDriftCheckAt())
+                .element("intervalMinutes", store.getDriftCheckIntervalMinutes())
+                .element("unacknowledged", store.unacknowledgedDriftCount())
+                .element("alerts", alerts);
+    }
+
+    private static JSONObject alertJson(DriftAlert alert) {
+        return new JSONObject()
+                .element("id", alert.getId())
+                .element("jobFullName", alert.getJobFullName())
+                .element("expectedHash", alert.getExpectedHash())
+                .element("actualHash", alert.getActualHash())
+                .element("detectedAt", alert.getDetectedAt())
+                .element("acknowledged", alert.isAcknowledged())
+                .element("acknowledgedAt", alert.getAcknowledgedAt())
+                .element("acknowledgedBy", alert.getAcknowledgedBy() == null ? "" : alert.getAcknowledgedBy());
+    }
+
+    /**
+     * Scans every inline job and compares the current script hash with the
+     * latest retained history version. On first sight (or out-of-band change)
+     * it records a snapshot version when {@code snapshot} is true and creates a
+     * deduplicated alert for unrecorded Jenkins-side edits. Caller is
+     * responsible for admin/SYSTEM authorization.
+     */
+    public static JSONObject runDriftCheck(String actorId, boolean snapshot) {
+        synchronized (MUTATION_LOCK) {
+            PluginImpl store = PluginImpl.get();
+            if (store == null) {
+                return error("ERROR", "plugin not ready");
+            }
+            PluginImpl.ActionSnapshot state = store.captureState();
+            long now = System.currentTimeMillis();
+            List<WorkflowJob> jobs = new ArrayList<>(Jenkins.get().getAllItems(WorkflowJob.class));
+            jobs.sort(Comparator.comparing(WorkflowJob::getFullName));
+            JSONArray drifts = new JSONArray();
+            JSONArray snapshotted = new JSONArray();
+            boolean modified = false;
+            int checked = 0;
+            for (WorkflowJob job : jobs) {
+                String script = currentScript(job);
+                if (script == null) {
+                    continue;
+                }
+                checked++;
+                String jobName = job.getFullName();
+                String currentHash = scriptHash(script);
+                List<ScriptVersion> history = store.listHistory(jobName);
+                ScriptVersion latest = history.isEmpty() ? null : history.get(0);
+                if (latest == null) {
+                    // First sight always seeds a baseline snapshot so later checks can detect drift.
+                    appendVersionNoSave(store, jobName, script, "system", "snapshot", false, null);
+                    snapshotted.add(jobName);
+                    modified = true;
+                    continue;
+                }
+                String expectedHash = latest.getScriptHash();
+                if (currentHash.equals(expectedHash)) {
+                    continue;
+                }
+                boolean newAlert = false;
+                if (!store.hasUnacknowledgedDrift(jobName, currentHash)) {
+                    store.addDriftAlertNoSave(new DriftAlert(jobName, expectedHash, currentHash, now));
+                    newAlert = true;
+                    modified = true;
+                }
+                if (snapshot) {
+                    appendVersionNoSave(store, jobName, script, "system", "snapshot", false, null);
+                    snapshotted.add(jobName);
+                    modified = true;
+                }
+                drifts.add(new JSONObject().element("jobFullName", jobName)
+                        .element("expectedHash", expectedHash)
+                        .element("actualHash", currentHash)
+                        .element("newAlert", newAlert));
+            }
+            store.setLastDriftCheckAtNoSave(now);
+            try {
+                store.save();
+            } catch (IOException e) {
+                store.restoreState(state);
+                return error("ERROR", "failed to persist drift check: " + e.getMessage());
+            }
+            final int checkedCount = checked;
+            final int driftCount = drifts.size();
+            final int snapshotCount = snapshotted.size();
+            LOGGER.info(() -> "Script Sync: drift check actor=" + actorId + " snapshot=" + snapshot
+                    + " checked=" + checkedCount + " drifts=" + driftCount
+                    + " snapshots=" + snapshotCount);
+            return new JSONObject().element("status", "OK").element("checkedAt", now)
+                    .element("jobCount", checked).element("driftCount", drifts.size())
+                    .element("snapshotCount", snapshotted.size())
+                    .element("snapshot", snapshot)
+                    .element("drifts", drifts)
+                    .element("snapshottedJobs", snapshotted)
+                    .element("modified", modified);
+        }
+    }
+
+    /** Admin-only acknowledgement of one drift alert. */
+    public static JSONObject acknowledgeDrift(String alertId, String actorId) {
+        checkAdminPermission();
+        synchronized (MUTATION_LOCK) {
+            PluginImpl store = PluginImpl.get();
+            if (store == null) {
+                return error("ERROR", "plugin not ready");
+            }
+            DriftAlert alert = store.findDriftAlert(alertId);
+            if (alert == null) {
+                return error("NOT_FOUND", "unknown drift alert " + alertId);
+            }
+            if (alert.isAcknowledged()) {
+                return new JSONObject().element("status", "ACKNOWLEDGED").element("id", alert.getId())
+                        .element("alreadyAcknowledged", true);
+            }
+            PluginImpl.ActionSnapshot state = store.captureState();
+            alert.setAcknowledgedAt(System.currentTimeMillis());
+            alert.setAcknowledgedBy(actorId == null ? "" : actorId);
+            try {
+                store.save();
+            } catch (IOException e) {
+                store.restoreState(state);
+                return error("ERROR", "failed to persist acknowledgement: " + e.getMessage());
+            }
+            return new JSONObject().element("status", "ACKNOWLEDGED").element("id", alert.getId())
+                    .element("alreadyAcknowledged", false);
+        }
+    }
+
+    /** Admin-only update of the periodic drift/snapshot interval in minutes. */
+    public static JSONObject updateDriftSettings(String intervalMinutesRaw) {
+        checkAdminPermission();
+        int minutes;
+        try {
+            minutes = Integer.parseInt(intervalMinutesRaw == null ? "" : intervalMinutesRaw.trim());
+        } catch (NumberFormatException e) {
+            return error("BAD_REQUEST", "driftCheckIntervalMinutes must be an integer");
+        }
+        if (minutes < PluginImpl.MIN_DRIFT_CHECK_INTERVAL_MINUTES
+                || minutes > PluginImpl.MAX_DRIFT_CHECK_INTERVAL_MINUTES) {
+            return error("BAD_REQUEST", "driftCheckIntervalMinutes must be between "
+                    + PluginImpl.MIN_DRIFT_CHECK_INTERVAL_MINUTES + " and "
+                    + PluginImpl.MAX_DRIFT_CHECK_INTERVAL_MINUTES);
+        }
+        synchronized (MUTATION_LOCK) {
+            PluginImpl store = PluginImpl.get();
+            if (store == null) {
+                return error("ERROR", "plugin not ready");
+            }
+            PluginImpl.ActionSnapshot state = store.captureState();
+            store.setDriftCheckIntervalMinutesNoSave(minutes);
+            try {
+                store.save();
+            } catch (IOException e) {
+                store.restoreState(state);
+                return error("ERROR", "failed to persist drift settings: " + e.getMessage());
+            }
+            return new JSONObject().element("status", "OK").element("driftCheckIntervalMinutes", minutes);
         }
     }
 

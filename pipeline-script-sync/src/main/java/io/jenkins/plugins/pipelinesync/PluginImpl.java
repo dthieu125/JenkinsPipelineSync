@@ -35,6 +35,10 @@ public class PluginImpl extends Plugin {
     public static final int DEFAULT_HISTORY_RETENTION_DAYS = 90;
     public static final int MIN_HISTORY_RETENTION_DAYS = 1;
     public static final int MAX_HISTORY_RETENTION_DAYS = 3650;
+    public static final int DEFAULT_DRIFT_CHECK_INTERVAL_MINUTES = 15;
+    public static final int MIN_DRIFT_CHECK_INTERVAL_MINUTES = 1;
+    public static final int MAX_DRIFT_CHECK_INTERVAL_MINUTES = 1440;
+    public static final int MAX_DRIFT_ALERTS = 500;
 
     private Map<String, PendingChange> changes = new LinkedHashMap<>();
     /** Enrolled devices, capped at 100 including revoked entries. */
@@ -46,6 +50,10 @@ public class PluginImpl extends Plugin {
     private int historyMaxVersionsPerJob = DEFAULT_HISTORY_MAX_VERSIONS_PER_JOB;
     private long historyMaxTotalChars = DEFAULT_HISTORY_MAX_TOTAL_CHARS;
     private int historyRetentionDays = DEFAULT_HISTORY_RETENTION_DAYS;
+    /** Drift alerts, newest first when listed; capped at MAX_DRIFT_ALERTS. */
+    private List<DriftAlert> driftAlerts = new ArrayList<>();
+    private int driftCheckIntervalMinutes = DEFAULT_DRIFT_CHECK_INTERVAL_MINUTES;
+    private long lastDriftCheckAt = System.currentTimeMillis();
     private transient IOException saveFailureForTests;
 
     public PluginImpl() {
@@ -74,6 +82,17 @@ public class PluginImpl extends Plugin {
         }
         if (history == null) {
             history = new LinkedHashMap<>();
+        }
+        if (driftAlerts == null) {
+            driftAlerts = new ArrayList<>();
+        }
+        driftAlerts.removeIf(java.util.Objects::isNull);
+        if (driftCheckIntervalMinutes < MIN_DRIFT_CHECK_INTERVAL_MINUTES
+                || driftCheckIntervalMinutes > MAX_DRIFT_CHECK_INTERVAL_MINUTES) {
+            driftCheckIntervalMinutes = DEFAULT_DRIFT_CHECK_INTERVAL_MINUTES;
+        }
+        if (lastDriftCheckAt <= 0L) {
+            lastDriftCheckAt = System.currentTimeMillis();
         }
         history.entrySet().removeIf(e -> e.getKey() == null || e.getValue() == null);
         for (List<ScriptVersion> list : history.values()) {
@@ -386,6 +405,73 @@ public class PluginImpl extends Plugin {
         this.historyRetentionDays = retentionDays;
     }
 
+    public synchronized int getDriftCheckIntervalMinutes() {
+        return driftCheckIntervalMinutes;
+    }
+
+    public synchronized void setDriftCheckIntervalMinutesNoSave(int minutes) {
+        this.driftCheckIntervalMinutes = minutes;
+    }
+
+    public synchronized long getLastDriftCheckAt() {
+        return lastDriftCheckAt;
+    }
+
+    public synchronized void setLastDriftCheckAtNoSave(long timestamp) {
+        this.lastDriftCheckAt = timestamp;
+    }
+
+    /** Newest-first copy of drift alerts. */
+    public synchronized List<DriftAlert> listDriftAlerts() {
+        List<DriftAlert> copy = new ArrayList<>(driftAlerts);
+        copy.sort((a, b) -> Long.compare(b.getDetectedAt(), a.getDetectedAt()));
+        return Collections.unmodifiableList(copy);
+    }
+
+    public synchronized DriftAlert findDriftAlert(String id) {
+        if (id == null) {
+            return null;
+        }
+        for (DriftAlert alert : driftAlerts) {
+            if (id.equals(alert.getId())) {
+                return alert;
+            }
+        }
+        return null;
+    }
+
+    public synchronized void addDriftAlertNoSave(DriftAlert alert) {
+        if (alert == null) {
+            return;
+        }
+        driftAlerts.add(alert);
+        while (driftAlerts.size() > MAX_DRIFT_ALERTS) {
+            driftAlerts.remove(0);
+        }
+    }
+
+    /** True when an unacknowledged alert already exists for this job and actual hash. */
+    public synchronized boolean hasUnacknowledgedDrift(String jobFullName, String actualHash) {
+        for (DriftAlert alert : driftAlerts) {
+            if (!alert.isAcknowledged()
+                    && Objects.equals(jobFullName, alert.getJobFullName())
+                    && Objects.equals(actualHash, alert.getActualHash())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public synchronized int unacknowledgedDriftCount() {
+        int count = 0;
+        for (DriftAlert alert : driftAlerts) {
+            if (!alert.isAcknowledged()) {
+                count++;
+            }
+        }
+        return count;
+    }
+
     /** Newest-first copy of one job's history. */
     public synchronized List<ScriptVersion> listHistory(String jobFullName) {
         if (jobFullName == null) {
@@ -515,14 +601,21 @@ public class PluginImpl extends Plugin {
         final int maxVersions;
         final long maxTotalChars;
         final int retentionDays;
+        final List<DriftAlert> driftAlerts;
+        final int driftInterval;
+        final long lastDriftCheck;
 
         ActionSnapshot(Map<String, PendingChange> changes, Map<String, List<ScriptVersion>> history,
-                       int maxVersions, long maxTotalChars, int retentionDays) {
+                       int maxVersions, long maxTotalChars, int retentionDays,
+                       List<DriftAlert> driftAlerts, int driftInterval, long lastDriftCheck) {
             this.changes = changes;
             this.history = history;
             this.maxVersions = maxVersions;
             this.maxTotalChars = maxTotalChars;
             this.retentionDays = retentionDays;
+            this.driftAlerts = driftAlerts;
+            this.driftInterval = driftInterval;
+            this.lastDriftCheck = lastDriftCheck;
         }
     }
 
@@ -539,8 +632,13 @@ public class PluginImpl extends Plugin {
             }
             historyCopy.put(e.getKey(), list);
         }
+        List<DriftAlert> alertsCopy = new ArrayList<>();
+        for (DriftAlert alert : driftAlerts) {
+            alertsCopy.add(copyAlert(alert));
+        }
         return new ActionSnapshot(changesCopy, historyCopy,
-                historyMaxVersionsPerJob, historyMaxTotalChars, historyRetentionDays);
+                historyMaxVersionsPerJob, historyMaxTotalChars, historyRetentionDays,
+                alertsCopy, driftCheckIntervalMinutes, lastDriftCheckAt);
     }
 
     synchronized void restoreState(ActionSnapshot snap) {
@@ -559,6 +657,27 @@ public class PluginImpl extends Plugin {
         historyMaxVersionsPerJob = snap.maxVersions;
         historyMaxTotalChars = snap.maxTotalChars;
         historyRetentionDays = snap.retentionDays;
+        driftAlerts = new ArrayList<>();
+        for (DriftAlert alert : snap.driftAlerts) {
+            driftAlerts.add(copyAlert(alert));
+        }
+        driftCheckIntervalMinutes = snap.driftInterval;
+        lastDriftCheckAt = snap.lastDriftCheck;
+    }
+
+    private static DriftAlert copyAlert(DriftAlert a) {
+        if (a == null) {
+            return null;
+        }
+        DriftAlert x = new DriftAlert();
+        x.setId(a.getId());
+        x.setJobFullName(a.getJobFullName());
+        x.setExpectedHash(a.getExpectedHash());
+        x.setActualHash(a.getActualHash());
+        x.setDetectedAt(a.getDetectedAt());
+        x.setAcknowledgedAt(a.getAcknowledgedAt());
+        x.setAcknowledgedBy(a.getAcknowledgedBy());
+        return x;
     }
 
     private static PendingChange copyChange(PendingChange c) {
@@ -578,6 +697,9 @@ public class PluginImpl extends Plugin {
         x.setUpdatedAt(c.getUpdatedAt());
         x.setReportedBy(c.getReportedBy());
         x.setNote(c.getNote());
+        x.setBranch(c.getBranch());
+        x.setCommitSha(c.getCommitSha());
+        x.setPullRequestUrl(c.getPullRequestUrl());
         return x;
     }
 

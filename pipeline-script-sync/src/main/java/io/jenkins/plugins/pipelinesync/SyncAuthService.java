@@ -197,11 +197,30 @@ public final class SyncAuthService {
      *         returned here only and is never stored or logged.
      */
     public static JSONObject createEnrollmentCode(String adminId) {
-        return createEnrollmentCode(adminId, System.currentTimeMillis(), ENROLLMENT_TTL_MS);
+        return createEnrollmentCode(adminId, (String) null);
+    }
+
+    /**
+     * Generates an enrollment code bound to job/folder scope patterns (comma
+     * separated; blank means all jobs). Invalid patterns return BAD_REQUEST.
+     */
+    public static JSONObject createEnrollmentCode(String adminId, String scopeRaw) {
+        java.util.List<String> scopes;
+        try {
+            scopes = ScopeMatcher.parse(scopeRaw);
+        } catch (IllegalArgumentException e) {
+            return badRequest(e.getMessage());
+        }
+        return createEnrollmentCodeInternal(adminId, scopes, System.currentTimeMillis(), ENROLLMENT_TTL_MS);
     }
 
     /** Test-friendly overload accepting the creation time and lifetime. */
     static JSONObject createEnrollmentCode(String adminId, long now, long ttlMs) {
+        return createEnrollmentCodeInternal(adminId, java.util.Collections.<String>emptyList(), now, ttlMs);
+    }
+
+    static JSONObject createEnrollmentCodeInternal(String adminId, java.util.List<String> scopes,
+                                                   long now, long ttlMs) {
         String canonical = generateCode();
         EnrollmentCode code = new EnrollmentCode();
         code.setCodeHash(sha256Hex(canonical));
@@ -209,6 +228,7 @@ public final class SyncAuthService {
         code.setExpiresAt(now + ttlMs);
         code.setCreatedBy(adminId == null ? "" : adminId);
         code.setConsumedAt(0L);
+        code.setScopes(scopes == null ? java.util.Collections.<String>emptyList() : scopes);
         PluginImpl store = PluginImpl.get();
         if (store == null) {
             return new JSONObject().element("status", "ERROR").element("message", "plugin not ready");
@@ -232,7 +252,8 @@ public final class SyncAuthService {
         LOGGER.info("Script Sync: user=" + sanitizeForLog(adminId) + " generated an enrollment code expiring at "
                 + code.getExpiresAt());
         return new JSONObject().element("status", "OK").element("code", formatCode(canonical))
-                .element("expiresAt", code.getExpiresAt());
+                .element("expiresAt", code.getExpiresAt())
+                .element("scopes", ScopeMatcher.display(code.getScopes()));
     }
 
     /** Validates a trimmed device name. Returns an error message or null. */
@@ -339,6 +360,7 @@ public final class SyncAuthService {
                 device.setRevokedAt(0L);
                 device.setRevokedBy("");
                 device.setLastUsedAt(0L);
+                device.setScopes(stored.getScopes());
                 store.putDeviceNoSave(device);
                 long previousConsumedAt = stored.getConsumedAt();
                 stored.setConsumedAt(now);
@@ -365,7 +387,8 @@ public final class SyncAuthService {
                     .element("deviceId", device.getId())
                     .element("deviceName", device.getName())
                     .element("token", token)
-                    .element("createdAt", device.getCreatedAt());
+                    .element("createdAt", device.getCreatedAt())
+                    .element("scopes", ScopeMatcher.display(device.getScopes()));
         }
     }
 
@@ -424,7 +447,7 @@ public final class SyncAuthService {
                                 + device.getId() + ": " + e.getMessage());
                     }
                 }
-                return SyncActor.device(device.getId(), device.getName());
+                return SyncActor.device(device.getId(), device.getName(), device.getScopes());
             }
         }
     }
@@ -498,6 +521,55 @@ public final class SyncAuthService {
         }
     }
 
+    /**
+     * Updates the job/folder scope patterns of an existing device. Blank scope
+     * means all jobs; invalid patterns return BAD_REQUEST. Persists atomically.
+     */
+    public static JSONObject updateDeviceScopes(String deviceId, String scopeRaw, String adminId) {
+        if (deviceId == null || deviceId.trim().isEmpty()) {
+            return badRequest("deviceId is required");
+        }
+        if (scopeRaw != null && scopeRaw.trim().length() > ScopeMatcher.MAX_SCOPES * ScopeMatcher.MAX_SCOPE_LENGTH) {
+            return badRequest("scope input is too long");
+        }
+        java.util.List<String> scopes;
+        try {
+            scopes = ScopeMatcher.parse(scopeRaw);
+        } catch (IllegalArgumentException e) {
+            return badRequest(e.getMessage());
+        }
+        PluginImpl store = PluginImpl.get();
+        if (store == null) {
+            return error("plugin not ready");
+        }
+        String id = deviceId.trim();
+        synchronized (DEVICE_LOCK) {
+            synchronized (store) {
+                SyncDevice device = store.findDevice(id);
+                if (device == null) {
+                    return new JSONObject().element("status", "DEVICE_NOT_FOUND")
+                            .element("message", "unknown device id " + id);
+                }
+                java.util.List<String> previous = device.getScopes() == null
+                        ? new java.util.ArrayList<>() : new java.util.ArrayList<>(device.getScopes());
+                device.setScopes(scopes);
+                try {
+                    store.save();
+                } catch (IOException e) {
+                    device.setScopes(previous);
+                    LOGGER.warning("Script Sync: failed to persist scope update for device id="
+                            + device.getId() + ": " + e.getMessage());
+                    return error("failed to persist device scope");
+                }
+                LOGGER.info("Script Sync: user=" + sanitizeForLog(adminId) + " updated scopes for device id="
+                        + device.getId() + " name=" + sanitizeForLog(device.getName())
+                        + " scopes=" + sanitizeForLog(ScopeMatcher.display(device.getScopes())));
+                return new JSONObject().element("status", "UPDATED").element("deviceId", id)
+                        .element("scopes", ScopeMatcher.display(device.getScopes()));
+            }
+        }
+    }
+
     /** Thrown when a presented device token is invalid, unknown or revoked. */
     public static final class InvalidTokenException extends Exception {
         private static final long serialVersionUID = 1L;
@@ -522,13 +594,21 @@ public final class SyncAuthService {
             return SyncActor.admin(SyncService.currentUserId());
         }
         String header = req == null ? null : req.getHeader(TOKEN_HEADER);
-        if (header == null || header.trim().isEmpty()) {
-            return null;
+        if (header != null && !header.trim().isEmpty()) {
+            SyncActor actor = authenticate(header);
+            if (actor == null) {
+                throw new InvalidTokenException();
+            }
+            return actor;
         }
-        SyncActor actor = authenticate(header);
-        if (actor == null) {
-            throw new InvalidTokenException();
+        // Non-admin Jenkins users are authorized per item by SyncPermissions.
+        org.springframework.security.core.Authentication auth = jenkins.getAuthentication2();
+        if (auth != null && !hudson.security.ACL.isAnonymous2(auth)) {
+            String name = auth.getName();
+            if (name != null && !name.trim().isEmpty()) {
+                return SyncActor.user(name);
+            }
         }
-        return actor;
+        return null;
     }
 }

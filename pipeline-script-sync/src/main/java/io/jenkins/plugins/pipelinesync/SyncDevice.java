@@ -25,8 +25,28 @@ public class SyncDevice {
     private String revokedBy;
     /** Epoch millis of the last successful authentication, 0 if never used. */
     private long lastUsedAt;
+    /** Job/folder scope patterns; empty or null means all jobs (legacy devices). */
+    private java.util.List<String> scopes = new java.util.ArrayList<>();
 
     public SyncDevice() {
+    }
+
+    public java.util.List<String> getScopes() {
+        return scopes;
+    }
+
+    public void setScopes(java.util.List<String> scopes) {
+        this.scopes = scopes == null ? new java.util.ArrayList<>() : new java.util.ArrayList<>(scopes);
+    }
+
+    /** Editable comma-separated scope string (blank means all jobs). */
+    public String getScopeEditable() {
+        return ScopeMatcher.toEditableString(scopes);
+    }
+
+    /** Display string for dashboards: "*" for unrestricted devices. */
+    public String getScopeDisplay() {
+        return ScopeMatcher.display(scopes);
     }
 
     public String getId() {

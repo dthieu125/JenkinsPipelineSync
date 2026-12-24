@@ -60,9 +60,16 @@ public class ScriptSyncApi implements UnprotectedRootAction {
         }
         JSONArray arr = new JSONArray();
         for (WorkflowJob job : jobs) {
+            if (!SyncPermissions.canRead(actor, job)) {
+                continue;
+            }
             arr.add(SyncService.describeJob(job));
         }
-        respondJson(rsp, 200, new JSONObject().element("jobs", arr));
+        JSONObject body = new JSONObject().element("jobs", arr);
+        if (actor.isDevice()) {
+            body.element("scope", ScopeMatcher.display(actor.getScopes()));
+        }
+        respondJson(rsp, 200, body);
     }
 
     /** GET /script-sync-api/pull?job=... — the current inline script of one job. */
@@ -72,12 +79,13 @@ public class ScriptSyncApi implements UnprotectedRootAction {
             return;
         }
         String name = req.getParameter("job");
-        WorkflowJob job;
-        try (ACLContext ignored = itemReadContext(actor)) {
-            job = SyncService.findJob(name);
-        }
+        WorkflowJob job = findJobForRead(actor, name);
         if (job == null) {
             respondError(rsp, 404, "JOB_NOT_FOUND", "no pipeline job named " + name);
+            return;
+        }
+        if (!SyncPermissions.canRead(actor, job)) {
+            respondError(rsp, 403, "FORBIDDEN", "job is outside the caller's scope or permission");
             return;
         }
         String script = SyncService.currentScript(job);
@@ -101,15 +109,23 @@ public class ScriptSyncApi implements UnprotectedRootAction {
             return;
         }
         String name = req.getParameter("job");
-        WorkflowJob job;
-        try (ACLContext ignored = itemReadContext(actor)) {
-            job = SyncService.findJob(name);
-        }
+        WorkflowJob job = findJobForRead(actor, name);
         if (job == null) {
             respondError(rsp, 404, "JOB_NOT_FOUND", "no pipeline job named " + name);
             return;
         }
+        if (!SyncPermissions.canRead(actor, job)) {
+            respondError(rsp, 403, "FORBIDDEN", "job is outside the caller's scope or permission");
+            return;
+        }
         respondJson(rsp, 200, SyncService.describeJob(job));
+    }
+
+    /** Resolves a job for read endpoints; non-admin/device lookups run under SYSTEM then check permissions. */
+    private static WorkflowJob findJobForRead(SyncActor actor, String name) {
+        try (ACLContext ignored = ACL.as2(ACL.SYSTEM2)) {
+            return SyncService.findJob(name);
+        }
     }
 
     /** GET /script-sync-api/export — paged inline pipeline script export (admin only). */
@@ -158,13 +174,174 @@ public class ScriptSyncApi implements UnprotectedRootAction {
                 p(body, "jobFullName"),
                 p(body, "script"),
                 p(body, "localPath"),
-                p(body, "note"));
+                p(body, "note"),
+                p(body, "branch"),
+                p(body, "commitSha"),
+                p(body, "pullRequestUrl"));
         respondJson(rsp, statusCodeFor(result), result);
     }
 
     /** POST /script-sync-api/push — apply pending change by id, or push script directly. */
     @POST
     public void doPush(StaplerRequest req, StaplerResponse rsp) throws IOException {
+        SyncActor actor = resolveActor(req, rsp);
+        if (actor == null) {
+            return;
+        }
+        if (actor.isDevice()) {
+            respondError(rsp, 403, "FORBIDDEN",
+                    "device tokens cannot perform this action; use an admin session or API token");
+            return;
+        }
+        JSONObject body;
+        try {
+            body = readJson(req);
+        } catch (ApiException e) {
+            respondError(rsp, e.status, e.code, e.getMessage());
+            return;
+        }
+        String id = p(body, "id");
+        JSONObject result;
+        boolean skipValidation = isSkipValidation(req);
+        if (id != null && !id.isEmpty()) {
+            result = actor.isAdmin() ? SyncService.push(id, skipValidation)
+                    : SyncService.pushForActor(actor, id, skipValidation);
+        } else if (actor.isAdmin()) {
+            result = SyncService.pushScript(p(body, "jobFullName"), p(body, "script"),
+                    skipValidation, p(body, "baseHash"));
+        } else {
+            result = SyncService.pushScriptForActor(actor, p(body, "jobFullName"),
+                    p(body, "script"), skipValidation, p(body, "baseHash"));
+        }
+        respondJson(rsp, statusCodeFor(result), result);
+    }
+
+    /** POST /script-sync-api/validate — validates a script without touching jobs. */
+    @POST
+    public void doValidate(StaplerRequest req, StaplerResponse rsp) throws IOException {
+        SyncActor actor = resolveActor(req, rsp);
+        if (actor == null) {
+            return;
+        }
+        JSONObject body;
+        try {
+            body = readJson(req);
+        } catch (ApiException e) {
+            respondError(rsp, e.status, e.code, e.getMessage());
+            return;
+        }
+        JSONObject result = SyncService.validateForActor(actor, p(body, "jobFullName"), p(body, "script"));
+        respondJson(rsp, statusCodeFor(result), result);
+    }
+
+    /**
+     * /script-sync-api/merge — GET?id=... previews a three-way merge;
+     * POST {id, resolutions:[...]} applies it (admin only).
+     */
+    public void doMerge(StaplerRequest req, StaplerResponse rsp) throws IOException {
+        SyncActor actor = resolveActor(req, rsp);
+        if (actor == null) {
+            return;
+        }
+        if (!requireAdmin(actor, rsp)) {
+            return;
+        }
+        if (!"POST".equalsIgnoreCase(req.getMethod())) {
+            JSONObject preview = SyncService.mergePreview(req.getParameter("id"));
+            respondJson(rsp, statusCodeFor(preview), preview);
+            return;
+        }
+        JSONObject body;
+        try {
+            body = readJson(req);
+        } catch (ApiException e) {
+            respondError(rsp, e.status, e.code, e.getMessage());
+            return;
+        }
+        java.util.List<String> resolutions = new java.util.ArrayList<>();
+        Object raw = body.has("resolutions") ? body.get("resolutions") : null;
+        if (raw instanceof JSONArray) {
+            JSONArray arr = (JSONArray) raw;
+            for (int i = 0; i < arr.size(); i++) {
+                Object value = arr.get(i);
+                resolutions.add(value == null ? null : String.valueOf(value));
+            }
+        } else if (raw != null && !(raw instanceof net.sf.json.JSONNull)) {
+            resolutions.add(String.valueOf(raw));
+        }
+        JSONObject result = SyncService.resolveMerge(p(body, "id"), resolutions, isSkipValidation(req));
+        respondJson(rsp, statusCodeFor(result), result);
+    }
+
+    /**
+     * /script-sync-api/drift — GET returns alerts/status; POST accepts
+     * {action: check|snapshot|ack|settings} (admin only).
+     */
+    public void doDrift(StaplerRequest req, StaplerResponse rsp) throws IOException {
+        SyncActor actor = resolveActor(req, rsp);
+        if (actor == null) {
+            return;
+        }
+        if (!requireAdmin(actor, rsp)) {
+            return;
+        }
+        if (!"POST".equalsIgnoreCase(req.getMethod())) {
+            JSONObject status = SyncService.driftStatus();
+            respondJson(rsp, statusCodeFor(status), status);
+            return;
+        }
+        JSONObject body;
+        try {
+            body = readJson(req);
+        } catch (ApiException e) {
+            respondError(rsp, e.status, e.code, e.getMessage());
+            return;
+        }
+        String action = p(body, "action");
+        String normalized = action == null ? "" : action.trim().toLowerCase(java.util.Locale.ROOT);
+        JSONObject result;
+        switch (normalized) {
+            case "check":
+                result = SyncService.runDriftCheck(SyncService.currentUserId(), false);
+                break;
+            case "snapshot":
+                result = SyncService.runDriftCheck(SyncService.currentUserId(), true);
+                break;
+            case "ack":
+                result = SyncService.acknowledgeDrift(p(body, "alertId"), SyncService.currentUserId());
+                break;
+            case "settings":
+                result = SyncService.updateDriftSettings(p(body, "intervalMinutes"));
+                break;
+            default:
+                result = new JSONObject().element("status", "BAD_REQUEST")
+                        .element("message", "action must be check, snapshot, ack or settings");
+        }
+        respondJson(rsp, statusCodeFor(result), result);
+    }
+
+    /** Nested /device/... endpoints. */
+    public Object getDynamic(String token) {
+        if ("device".equals(token)) {
+            return new DeviceEndpoints();
+        }
+        return null;
+    }
+
+    public class DeviceEndpoints {
+        @POST
+        public void doScope(StaplerRequest req, StaplerResponse rsp) throws IOException {
+            handleDeviceScope(req, rsp);
+        }
+    }
+
+    /** POST /script-sync-api/device/scope (and /deviceScope) — update device scope (admin only). */
+    @POST
+    public void doDeviceScope(StaplerRequest req, StaplerResponse rsp) throws IOException {
+        handleDeviceScope(req, rsp);
+    }
+
+    private static void handleDeviceScope(StaplerRequest req, StaplerResponse rsp) throws IOException {
         SyncActor actor = resolveActor(req, rsp);
         if (actor == null) {
             return;
@@ -179,14 +356,29 @@ public class ScriptSyncApi implements UnprotectedRootAction {
             respondError(rsp, e.status, e.code, e.getMessage());
             return;
         }
-        String id = p(body, "id");
-        JSONObject result;
-        boolean skipValidation = isSkipValidation(req);
-        if (id != null && !id.isEmpty()) {
-            result = SyncService.push(id, skipValidation);
+        Object raw = body.has("scopes") ? body.get("scopes") : body.get("scope");
+        String scopeText;
+        if (raw instanceof JSONArray) {
+            StringBuilder sb = new StringBuilder();
+            JSONArray arr = (JSONArray) raw;
+            for (int i = 0; i < arr.size(); i++) {
+                if (i > 0) {
+                    sb.append(',');
+                }
+                sb.append(arr.getString(i));
+            }
+            scopeText = sb.toString();
         } else {
-            result = SyncService.pushScript(p(body, "jobFullName"), p(body, "script"), skipValidation);
+            scopeText = p(body, "scopes");
+            if (scopeText == null) {
+                scopeText = p(body, "scope");
+            }
         }
+        if (scopeText != null && "null".equals(scopeText)) {
+            scopeText = "";
+        }
+        JSONObject result = SyncAuthService.updateDeviceScopes(
+                p(body, "deviceId"), scopeText, SyncService.currentUserId());
         respondJson(rsp, statusCodeFor(result), result);
     }
 
@@ -345,10 +537,15 @@ public class ScriptSyncApi implements UnprotectedRootAction {
         respondJson(rsp, statusCodeFor(result), result);
     }
 
-    /** Device actors get 403 FORBIDDEN with an explanatory message. */
+    /** Devices and non-admin Jenkins users get 403 FORBIDDEN on admin-only endpoints. */
     private static boolean requireAdmin(SyncActor actor, StaplerResponse rsp) throws IOException {
         if (actor.isDevice()) {
-            respondError(rsp, 403, "FORBIDDEN", "device tokens cannot perform this action; use an admin session or API token");
+            respondError(rsp, 403, "FORBIDDEN",
+                    "device tokens cannot perform this action; use an admin session or API token");
+            return false;
+        }
+        if (!actor.isAdmin()) {
+            respondError(rsp, 403, "FORBIDDEN", "Jenkins.ADMINISTER permission is required");
             return false;
         }
         return true;
@@ -395,6 +592,7 @@ public class ScriptSyncApi implements UnprotectedRootAction {
             case "NOT_ACTIONABLE":
             case "LIMIT_REACHED":
             case "DEVICE_LIMIT_REACHED":
+            case "CONFLICT":
                 return 409;
             case "TOO_LARGE":
                 return 413;

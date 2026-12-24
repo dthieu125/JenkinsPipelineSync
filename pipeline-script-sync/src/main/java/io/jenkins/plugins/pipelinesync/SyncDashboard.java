@@ -159,6 +159,46 @@ public class SyncDashboard extends ManagementLink {
         return SyncAuthService.MAX_DEVICES;
     }
 
+    /** Drift alerts newest first; empty when the plugin is not ready. */
+    public List<DriftAlert> getDriftAlerts() {
+        PluginImpl store = PluginImpl.get();
+        return store == null ? java.util.Collections.<DriftAlert>emptyList() : store.listDriftAlerts();
+    }
+
+    public int getUnacknowledgedDriftCount() {
+        PluginImpl store = PluginImpl.get();
+        return store == null ? 0 : store.unacknowledgedDriftCount();
+    }
+
+    public int getDriftIntervalMinutes() {
+        PluginImpl store = PluginImpl.get();
+        return store == null ? PluginImpl.DEFAULT_DRIFT_CHECK_INTERVAL_MINUTES
+                : store.getDriftCheckIntervalMinutes();
+    }
+
+    public int getDriftMinIntervalMinutes() { return PluginImpl.MIN_DRIFT_CHECK_INTERVAL_MINUTES; }
+    public int getDriftMaxIntervalMinutes() { return PluginImpl.MAX_DRIFT_CHECK_INTERVAL_MINUTES; }
+
+    public String formatLastCheck(long epochMillis) {
+        return epochMillis <= 0 ? "Never" : formatTimestamp(epochMillis);
+    }
+
+    public String getAlertJobUrl(DriftAlert alert) {
+        return alert == null ? "" : jobPath(alert.getJobFullName());
+    }
+
+    /** First 12 characters of a hash for compact display. */
+    public String shortHash(String hash) {
+        if (hash == null) {
+            return "";
+        }
+        return hash.length() <= 12 ? hash : hash.substring(0, 12);
+    }
+
+    public boolean hasAcknowledgedAt(DriftAlert alert) {
+        return alert != null && alert.getAcknowledgedAt() > 0;
+    }
+
     public int getHistoryMaxVersionsPerJob() {
         PluginImpl store = PluginImpl.get();
         return store == null ? PluginImpl.DEFAULT_HISTORY_MAX_VERSIONS_PER_JOB : store.getHistoryMaxVersionsPerJob();
@@ -340,6 +380,8 @@ public class SyncDashboard extends ManagementLink {
         switch (result.trim().toUpperCase(Locale.ROOT)) {
             case "OK":
             case "PRUNED":
+            case "UPDATED":
+            case "ACKNOWLEDGED":
                 return "script-sync-alert-ok";
             case "APPLIED":
                 return "script-sync-alert-applied";
@@ -353,6 +395,8 @@ public class SyncDashboard extends ManagementLink {
             case "JOB_NOT_FOUND":
             case "UNSUPPORTED":
             case "VALIDATION_FAILED":
+            case "BAD_REQUEST":
+            case "CONFLICT":
                 return "script-sync-alert-error";
             default:
                 return "";
@@ -410,6 +454,75 @@ public class SyncDashboard extends ManagementLink {
         }
     }
 
+    /** POST /manage/script-sync/saveDeviceScope — updates a device's job/folder scope. */
+    @POST
+    public void doSaveDeviceScope(StaplerRequest req, StaplerResponse rsp) throws IOException {
+        SyncService.checkAdminPermission();
+        String deviceId = req.getParameter("deviceId");
+        String scopes = req.getParameter("scopes");
+        JSONObject result = SyncAuthService.updateDeviceScopes(deviceId, scopes, SyncService.currentUserId());
+        if ("UPDATED".equals(result.optString("status"))) {
+            redirect(rsp, req.getContextPath() + "/manage/" + URL + "/", "OK",
+                    "Device scope updated: " + result.optString("scopes"));
+            return;
+        }
+        String message = result.optString("message", "Failed to update device scope");
+        redirect(rsp, req.getContextPath() + "/manage/" + URL + "/", "ERROR", message);
+    }
+
+    @POST
+    public void doDriftCheck(StaplerRequest req, StaplerResponse rsp) throws IOException {
+        SyncService.checkAdminPermission();
+        JSONObject result = SyncService.runDriftCheck(SyncService.currentUserId(), false);
+        if ("OK".equals(result.optString("status"))) {
+            redirect(rsp, req.getContextPath() + "/manage/" + URL + "/", "OK",
+                    "Drift check complete: " + result.optInt("driftCount") + " drifted job(s).");
+            return;
+        }
+        redirect(rsp, req.getContextPath() + "/manage/" + URL + "/", "ERROR",
+                result.optString("message", "Drift check failed"));
+    }
+
+    @POST
+    public void doSnapshot(StaplerRequest req, StaplerResponse rsp) throws IOException {
+        SyncService.checkAdminPermission();
+        JSONObject result = SyncService.runDriftCheck(SyncService.currentUserId(), true);
+        if ("OK".equals(result.optString("status"))) {
+            redirect(rsp, req.getContextPath() + "/manage/" + URL + "/", "OK",
+                    "Snapshot complete: " + result.optInt("snapshotCount") + " job(s) recorded, "
+                            + result.optInt("driftCount") + " drift(s).");
+            return;
+        }
+        redirect(rsp, req.getContextPath() + "/manage/" + URL + "/", "ERROR",
+                result.optString("message", "Snapshot failed"));
+    }
+
+    @POST
+    public void doAcknowledgeDrift(StaplerRequest req, StaplerResponse rsp) throws IOException {
+        SyncService.checkAdminPermission();
+        JSONObject result = SyncService.acknowledgeDrift(
+                req.getParameter("alertId"), SyncService.currentUserId());
+        if ("ACKNOWLEDGED".equals(result.optString("status"))) {
+            redirect(rsp, req.getContextPath() + "/manage/" + URL + "/", "OK", "Drift alert acknowledged.");
+            return;
+        }
+        redirect(rsp, req.getContextPath() + "/manage/" + URL + "/", "ERROR",
+                result.optString("message", "Failed to acknowledge drift alert"));
+    }
+
+    @POST
+    public void doSaveDriftSettings(StaplerRequest req, StaplerResponse rsp) throws IOException {
+        SyncService.checkAdminPermission();
+        JSONObject result = SyncService.updateDriftSettings(req.getParameter("driftCheckIntervalMinutes"));
+        if ("OK".equals(result.optString("status"))) {
+            redirect(rsp, req.getContextPath() + "/manage/" + URL + "/", "OK",
+                    "Drift check interval saved.");
+            return;
+        }
+        redirect(rsp, req.getContextPath() + "/manage/" + URL + "/", "ERROR",
+                result.optString("message", "Failed to save drift settings"));
+    }
+
     @POST
     public void doPrune(StaplerRequest req, StaplerResponse rsp) throws IOException {
         SyncService.checkAdminPermission();
@@ -441,7 +554,8 @@ public class SyncDashboard extends ManagementLink {
         SyncService.checkAdminPermission();
         rsp.setHeader("Cache-Control", "no-store");
         rsp.setHeader("Pragma", "no-cache");
-        JSONObject result = SyncAuthService.createEnrollmentCode(SyncService.currentUserId());
+        JSONObject result = SyncAuthService.createEnrollmentCode(
+                SyncService.currentUserId(), req.getParameter("scope"));
         if (!"OK".equals(result.optString("status"))) {
             String message = result.optString("message", "failed to generate enrollment code");
             return HttpResponses.redirectTo(req.getContextPath() + "/manage/" + URL
@@ -452,7 +566,8 @@ public class SyncDashboard extends ManagementLink {
                 result.getString("code"),
                 result.getLong("expiresAt"),
                 jenkinsRootUrl,
-                buildSetupCommand(jenkinsRootUrl));
+                buildSetupCommand(jenkinsRootUrl),
+                result.optString("scopes", ""));
         return new ForwardToView(view, "index.jelly");
     }
 
@@ -516,6 +631,58 @@ public class SyncDashboard extends ManagementLink {
 
         public List<DiffService.SideBySideRow> getSideBySide() {
             return DiffService.sideBySide(change.getOldScript(), change.getProposedScript());
+        }
+
+        private String remoteScript() {
+            WorkflowJob job = SyncService.findJob(change.getJobFullName());
+            return job == null ? null : SyncService.currentScript(job);
+        }
+
+        /** Three-way merge result when Jenkins moved past the reported base; null otherwise. */
+        public MergeService.Result getMergeResult() {
+            if (!isActionable() || change.getOldScript() == null || change.getProposedScript() == null) {
+                return null;
+            }
+            String remote = remoteScript();
+            if (remote == null || change.getOldScript().equals(remote)) {
+                return null;
+            }
+            return MergeService.merge(change.getOldScript(), change.getProposedScript(), remote);
+        }
+
+        public boolean isThreeWayAvailable() {
+            return getMergeResult() != null;
+        }
+
+        public List<MergeService.Conflict> getMergeConflicts() {
+            MergeService.Result merge = getMergeResult();
+            return merge == null ? java.util.Collections.<MergeService.Conflict>emptyList() : merge.getConflicts();
+        }
+
+        public int getMergeConflictCount() {
+            return getMergeConflicts().size();
+        }
+
+        public String getMergedPreview() {
+            MergeService.Result merge = getMergeResult();
+            return merge == null ? "" : merge.getMerged();
+        }
+
+        @POST
+        public void doResolveMerge(StaplerRequest req, StaplerResponse rsp) throws IOException {
+            SyncService.checkAdminPermission();
+            MergeService.Result merge = getMergeResult();
+            List<String> resolutions = new ArrayList<>();
+            if (merge != null) {
+                for (int i = 0; i < merge.getConflicts().size(); i++) {
+                    resolutions.add(req.getParameter("resolution-" + i));
+                }
+            }
+            boolean skipValidation = "true".equalsIgnoreCase(
+                    String.valueOf(req.getParameter("skipValidation")).trim());
+            JSONObject result = SyncService.resolveMerge(change.getId(), resolutions, skipValidation);
+            String detailUrl = req.getContextPath() + "/manage/" + URL + "/change/" + change.getId() + "/";
+            redirect(rsp, detailUrl, result.optString("status"), result.optString("message"));
         }
 
         public String formatTime(long epochMillis) {
@@ -746,12 +913,28 @@ public class SyncDashboard extends ManagementLink {
         private final long expiresAt;
         private final String jenkinsUrl;
         private final String setupCommand;
+        private final String scopes;
 
         public GeneratedCode(String code, long expiresAt, String jenkinsUrl, String setupCommand) {
+            this(code, expiresAt, jenkinsUrl, setupCommand, "");
+        }
+
+        public GeneratedCode(String code, long expiresAt, String jenkinsUrl, String setupCommand,
+                             String scopes) {
             this.code = code;
             this.expiresAt = expiresAt;
             this.jenkinsUrl = jenkinsUrl;
             this.setupCommand = setupCommand;
+            this.scopes = scopes == null ? "" : scopes;
+        }
+
+        /** Canonical scope display for the enrollment code; empty means all jobs. */
+        public String getScopes() {
+            return scopes;
+        }
+
+        public boolean isAllJobsScope() {
+            return scopes.isEmpty();
         }
 
         public String getCode() {

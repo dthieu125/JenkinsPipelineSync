@@ -30,6 +30,12 @@ public class PendingChange {
     private String reportedBy;
     /** Free-form note from the reporter. */
     private String note;
+    /** Optional Git branch attached by the CLI/git review flow. */
+    private String branch;
+    /** Optional Git commit SHA attached by the CLI/git review flow. */
+    private String commitSha;
+    /** Optional pull request URL attached by the CLI/git review flow. */
+    private String pullRequestUrl;
 
     public PendingChange() {
     }
@@ -145,5 +151,44 @@ public class PendingChange {
 
     public void setNote(String note) {
         this.note = note;
+    }
+
+    public String getBranch() {
+        return branch;
+    }
+
+    public void setBranch(String branch) {
+        this.branch = branch;
+    }
+
+    public String getCommitSha() {
+        return commitSha;
+    }
+
+    public void setCommitSha(String commitSha) {
+        this.commitSha = commitSha;
+    }
+
+    public String getPullRequestUrl() {
+        return pullRequestUrl;
+    }
+
+    public void setPullRequestUrl(String pullRequestUrl) {
+        this.pullRequestUrl = pullRequestUrl;
+    }
+
+    /** First 12 characters of the commit SHA for compact display; empty when absent. */
+    public String getShortCommit() {
+        if (commitSha == null || commitSha.isEmpty()) {
+            return "";
+        }
+        return commitSha.length() <= 12 ? commitSha : commitSha.substring(0, 12);
+    }
+
+    /** True when commit/branch/PR review metadata is present. */
+    public boolean hasReviewMetadata() {
+        return (branch != null && !branch.isEmpty())
+                || (commitSha != null && !commitSha.isEmpty())
+                || (pullRequestUrl != null && !pullRequestUrl.isEmpty());
     }
 }

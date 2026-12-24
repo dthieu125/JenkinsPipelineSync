@@ -17,8 +17,22 @@ public class EnrollmentCode {
     private String createdBy;
     /** Epoch millis of successful enrollment, 0 while unconsumed. */
     private long consumedAt;
+    /** Job/folder scope patterns copied to the device on enrollment; empty means all jobs. */
+    private java.util.List<String> scopes = new java.util.ArrayList<>();
 
     public EnrollmentCode() {
+    }
+
+    public java.util.List<String> getScopes() {
+        return scopes;
+    }
+
+    public void setScopes(java.util.List<String> scopes) {
+        this.scopes = scopes == null ? new java.util.ArrayList<>() : new java.util.ArrayList<>(scopes);
+    }
+
+    public String getScopeDisplay() {
+        return ScopeMatcher.display(scopes);
     }
 
     public String getCodeHash() {
