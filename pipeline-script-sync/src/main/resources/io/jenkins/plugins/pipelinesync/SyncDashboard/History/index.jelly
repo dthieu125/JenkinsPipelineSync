@@ -1,0 +1,174 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?jelly escape-by-default='true'?>
+<j:jelly xmlns:j="jelly:core" xmlns:l="/lib/layout" xmlns:f="/lib/form">
+  <l:layout title="Script Sync - History - ${it.jobName}" permission="hudson.model.Hudson.ADMINISTER">
+    <l:main-panel>
+      <link rel="stylesheet" href="${rootURL}/plugin/pipeline-script-sync/css/script-sync.css" />
+      <j:choose>
+        <j:when test="${it.jobName == ''}">
+          <h1>Version history</h1>
+          <p><em>No job specified. Open a job's history from the Script Sync dashboard.</em></p>
+          <a class="jenkins-button" href="${rootURL}/manage/script-sync/">Back to Script Sync</a>
+        </j:when>
+        <j:otherwise>
+          <h1>Version history for job: ${it.jobName}</h1>
+          <j:if test="${it.result != ''}">
+            <div class="script-sync-alert ${it.resultClass}">
+              <strong>${it.result}</strong> ${it.resultMessage}
+            </div>
+          </j:if>
+          <p>
+            <j:choose>
+              <j:when test="${it.jobExists}">
+                <a href="${rootURL}/${it.jobUrl}">${it.jobName}</a>
+              </j:when>
+              <j:otherwise>
+                <strong>${it.jobName}</strong> (job no longer exists)
+              </j:otherwise>
+            </j:choose>
+            &#183; Current hash: <code title="${it.currentHash}">${it.currentHash}</code>
+            &#183; Retention limits:
+            ${it.historyMaxVersionsPerJob} versions/job, ${it.historyMaxTotalChars} chars,
+            ${it.historyRetentionDays} days
+          </p>
+          <j:if test="${!it.jobExists}">
+            <p class="script-sync-empty">This job has been deleted. Rollback requires the job to exist.</p>
+          </j:if>
+          <a class="jenkins-button" href="${rootURL}/manage/script-sync/">Back to Script Sync</a>
+
+          <section class="script-sync-history-compare">
+            <h2>Compare versions</h2>
+            <form method="get" action="${rootURL}/manage/script-sync/history/" class="script-sync-compare-form">
+              <input type="hidden" name="job" value="${it.jobName}" />
+              <label>From
+                <select name="from">
+                  <j:forEach var="v" items="${it.versions}">
+                    <j:choose>
+                      <j:when test="${it.from == v.id}">
+                        <option value="${v.id}" selected="selected">r${v.revision} ${v.source} ${v.actor} ${it.formatTime(v.timestamp)}</option>
+                      </j:when>
+                      <j:otherwise>
+                        <option value="${v.id}">r${v.revision} ${v.source} ${v.actor} ${it.formatTime(v.timestamp)}</option>
+                      </j:otherwise>
+                    </j:choose>
+                  </j:forEach>
+                  <j:if test="${it.currentAvailable}">
+                    <j:choose>
+                      <j:when test="${it.from == 'current'}">
+                        <option value="current" selected="selected">Current Jenkins script</option>
+                      </j:when>
+                      <j:otherwise>
+                        <option value="current">Current Jenkins script</option>
+                      </j:otherwise>
+                    </j:choose>
+                  </j:if>
+                </select>
+              </label>
+              <label>To
+                <select name="to">
+                  <j:forEach var="v" items="${it.versions}">
+                    <j:choose>
+                      <j:when test="${it.to == v.id}">
+                        <option value="${v.id}" selected="selected">r${v.revision} ${v.source} ${v.actor} ${it.formatTime(v.timestamp)}</option>
+                      </j:when>
+                      <j:otherwise>
+                        <option value="${v.id}">r${v.revision} ${v.source} ${v.actor} ${it.formatTime(v.timestamp)}</option>
+                      </j:otherwise>
+                    </j:choose>
+                  </j:forEach>
+                  <j:if test="${it.currentAvailable}">
+                    <j:choose>
+                      <j:when test="${it.to == 'current'}">
+                        <option value="current" selected="selected">Current Jenkins script</option>
+                      </j:when>
+                      <j:otherwise>
+                        <option value="current">Current Jenkins script</option>
+                      </j:otherwise>
+                    </j:choose>
+                  </j:if>
+                </select>
+              </label>
+              <button type="submit" class="jenkins-button">Compare</button>
+            </form>
+            <h3>Unified diff</h3>
+            <pre class="script-sync-unified">${it.unified}</pre>
+            <h3>Side-by-side diff</h3>
+            <table class="script-sync-diff" width="100%">
+              <thead><tr><th>From</th><th>To</th></tr></thead>
+              <tbody>
+                <j:forEach var="row" items="${it.sideBySide}">
+                  <tr class="${row.cssClass}">
+                    <td>
+                      <j:forEach var="seg" items="${row.oldSegments}">
+                        <j:choose>
+                          <j:when test="${seg.changed}"><span class="diff-del">${seg.text}</span></j:when>
+                          <j:otherwise>${seg.text}</j:otherwise>
+                        </j:choose>
+                      </j:forEach>
+                    </td>
+                    <td>
+                      <j:forEach var="seg" items="${row.newSegments}">
+                        <j:choose>
+                          <j:when test="${seg.changed}"><span class="diff-add">${seg.text}</span></j:when>
+                          <j:otherwise>${seg.text}</j:otherwise>
+                        </j:choose>
+                      </j:forEach>
+                    </td>
+                  </tr>
+                </j:forEach>
+              </tbody>
+            </table>
+          </section>
+
+          <section class="script-sync-history-versions-section">
+            <h2>Retained versions</h2>
+            <table class="jenkins-table script-sync-table script-sync-history-versions" width="100%">
+              <thead>
+                <tr>
+                  <th>Revision</th><th>Source</th><th>Actor</th><th>Timestamp</th>
+                  <th>Script hash</th><th>Chars</th><th>Rollback</th>
+                </tr>
+              </thead>
+              <tbody>
+                <j:forEach var="v" items="${it.versions}">
+                  <tr>
+                    <td>r${v.revision}</td>
+                    <td>
+                      <span class="script-sync-status">${v.source}</span>
+                      <j:if test="${v.validationSkipped}">
+                        <span class="script-sync-status script-sync-status-stale">validation skipped</span>
+                      </j:if>
+                      <j:if test="${v.rollbackOfVersionId != null and v.rollbackOfVersionId != ''}">
+                        <br/><span class="script-sync-muted">rollback of ${v.rollbackOfVersionId}</span>
+                      </j:if>
+                    </td>
+                    <td>${v.actor}</td>
+                    <td>${it.formatTime(v.timestamp)}</td>
+                    <td><code title="${v.scriptHash}">${v.shortHash}</code></td>
+                    <td>${v.scriptChars}</td>
+                    <td>
+                      <f:form method="post" action="rollback" name="rollback-${v.id}"
+                              class="script-sync-inline-form">
+                        <input type="hidden" name="${h.getCrumbRequestField()}" value="${h.getCrumb(request)}" />
+                        <input type="hidden" name="versionId" value="${v.id}" />
+                        <input type="hidden" name="jobFullName" value="${it.jobName}" />
+                        <label>
+                          <input type="checkbox" name="skipValidation" value="true" />
+                          Skip validation
+                        </label>
+                        <button type="submit" class="jenkins-button jenkins-button--danger"
+                                onclick="return confirm('Rollback job ${it.escapeJs(it.jobName)} to r${v.revision}? The current script will be replaced and a new history version will be recorded.');">
+                          Rollback to r${v.revision}
+                        </button>
+                      </f:form>
+                    </td>
+                  </tr>
+                </j:forEach>
+              </tbody>
+            </table>
+          </section>
+        </j:otherwise>
+      </j:choose>
+    </l:main-panel>
+  </l:layout>
+</j:jelly>

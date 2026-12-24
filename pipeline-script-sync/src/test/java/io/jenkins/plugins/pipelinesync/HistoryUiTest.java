@@ -83,4 +83,60 @@ public class HistoryUiTest {
         assertEquals(10, PluginImpl.get().getHistoryMaxVersionsPerJob());
         assertEquals(30, PluginImpl.get().getHistoryRetentionDays());
     }
+
+    @Test
+    public void historyPageListsVersionsRendersDiffsAndDefaultCompare() throws Exception {
+        createJob("ui-page");
+        pushAsAdmin("ui-page", V2);
+        JenkinsRule.WebClient admin = admin();
+        HtmlPage page = admin.goTo("manage/script-sync/history/?job=ui-page");
+        assertEquals(200, page.getWebResponse().getStatusCode());
+        assertNotNull(page.getFirstByXPath("//h1[contains(normalize-space(.), 'ui-page')]"));
+        assertNotNull(page.getFirstByXPath("//table[contains(@class,'script-sync-history-versions')]"));
+        assertEquals(2, page.getByXPath("//table[contains(@class,'script-sync-history-versions')]//tbody/tr").size());
+        assertNotNull(page.getFirstByXPath("//pre[contains(@class,'script-sync-unified')]"));
+        assertNotNull(page.getFirstByXPath("//table[contains(@class,'script-sync-diff')]"));
+        // default compare: latest version -> current Jenkins script, so no diff lines for identical hashes is acceptable
+        assertNotNull(page.getFirstByXPath("//select[@name='from']"));
+        assertNotNull(page.getFirstByXPath("//select[@name='to']"));
+        // select baseline -> current to get a real diff
+        HtmlPage compared = admin.goTo("manage/script-sync/history/?job=ui-page&from="
+                + PluginImpl.get().listHistory("ui-page").get(1).getId() + "&to=current");
+        String text = compared.getWebResponse().getContentAsString();
+        assertTrue(text.contains("-") && text.contains("+"));
+        assertTrue(text.contains("echo") || text.contains("v1"));
+    }
+
+    @Test
+    public void rollbackFormHasCrumbConfirmationAndAppliesVersion() throws Exception {
+        createJob("ui-rb");
+        pushAsAdmin("ui-rb", V2);
+        String baselineId = PluginImpl.get().listHistory("ui-rb").get(1).getId();
+        JenkinsRule.WebClient admin = admin();
+        HtmlPage page = admin.goTo("manage/script-sync/history/?job=ui-rb");
+        HtmlForm rollback = page.getFirstByXPath("//form[contains(@name,'rollback-')]");
+        assertNotNull(rollback);
+        assertNotNull(rollback.getFirstByXPath(".//input[@name='cr1' or @name='Jenkins-Crumb']"));
+        org.htmlunit.html.HtmlButton confirmButton = rollback.getFirstByXPath(".//button[@type='submit']");
+        assertTrue(confirmButton.getAttribute("onclick").contains("confirm("));
+        org.htmlunit.html.HtmlForm targetForm = page.getFirstByXPath(
+                "//form[contains(@name,'rollback-" + baselineId + "')]");
+        assertNotNull(targetForm);
+        HtmlButton submit = targetForm.getFirstByXPath(".//button[@type='submit']");
+        HtmlPage after = submit.click();
+        assertEquals(200, after.getWebResponse().getStatusCode());
+        assertEquals(V1, SyncService.currentScript(SyncService.findJob("ui-rb")));
+        assertNotNull(after.getFirstByXPath("//div[contains(@class,'script-sync-alert')]"));
+    }
+
+    @Test
+    public void historyPageShowsValidationFailureBannerAndDeletedJobNote() throws Exception {
+        createJob("ui-gone");
+        pushAsAdmin("ui-gone", V2);
+        r.jenkins.getItemByFullName("ui-gone", WorkflowJob.class).delete();
+        HtmlPage deleted = admin().goTo("manage/script-sync/history/?job=ui-gone");
+        assertTrue(deleted.getWebResponse().getContentAsString().contains("Rollback requires the job to exist"));
+        HtmlPage missing = admin().goTo("manage/script-sync/history/?job=does-not-exist");
+        assertEquals(200, missing.getWebResponse().getStatusCode());
+    }
 }

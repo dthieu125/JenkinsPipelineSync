@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Locale;
 import jenkins.model.Jenkins;
 import net.sf.json.JSONObject;
+import org.jenkinsci.plugins.workflow.job.WorkflowJob;
 import org.kohsuke.stapler.ForwardToView;
 import org.kohsuke.stapler.HttpResponse;
 import org.kohsuke.stapler.HttpResponses;
@@ -385,6 +386,9 @@ public class SyncDashboard extends ManagementLink {
         if ("change".equals(token)) {
             return new ChangeCollection();
         }
+        if ("history".equals(token)) {
+            return new History();
+        }
         if ("generateCode".equals(token)) {
             // POST matches doGenerateCode before getDynamic is consulted; any
             // other verb lands here and must be 405, not Stapler's default 404.
@@ -554,6 +558,182 @@ public class SyncDashboard extends ManagementLink {
             JSONObject result = SyncService.dismiss(change.getId());
             String detailUrl = req.getContextPath() + "/manage/" + URL + "/change/" + change.getId() + "/";
             redirect(rsp, detailUrl, result.optString("status"), result.optString("message"));
+        }
+    }
+
+    /** View model for SyncDashboard/History/index.jelly. */
+    public static class History {
+
+        private static String param(String name) {
+            StaplerRequest req = Stapler.getCurrentRequest();
+            String value = req == null ? null : req.getParameter(name);
+            return value == null ? "" : value.trim();
+        }
+
+        public String getJobName() {
+            return param("job");
+        }
+
+        public List<ScriptVersion> getVersions() {
+            PluginImpl store = PluginImpl.get();
+            String job = getJobName();
+            return store == null || job.isEmpty() ? java.util.Collections.emptyList() : store.listHistory(job);
+        }
+
+        public boolean isJobExists() {
+            String job = getJobName();
+            return !job.isEmpty() && Jenkins.get().getItemByFullName(job) != null;
+        }
+
+        public WorkflowJob getJob() {
+            String job = getJobName();
+            return job.isEmpty() ? null : SyncService.findJob(job);
+        }
+
+        public String getCurrentScript() {
+            WorkflowJob job = getJob();
+            return job == null ? null : SyncService.currentScript(job);
+        }
+
+        public boolean isCurrentAvailable() {
+            return getCurrentScript() != null;
+        }
+
+        public String getCurrentHash() {
+            String script = getCurrentScript();
+            return script == null ? "" : SyncService.scriptHash(script);
+        }
+
+        public String getJobUrl() {
+            return jobPath(getJobName());
+        }
+
+        private ScriptVersion findVersion(String id) {
+            if (id == null || id.isEmpty() || "current".equals(id)) {
+                return null;
+            }
+            for (ScriptVersion v : getVersions()) {
+                if (id.equals(v.getId())) {
+                    return v;
+                }
+            }
+            return null;
+        }
+
+        public String getFrom() {
+            String requested = param("from");
+            if ("current".equals(requested) && isCurrentAvailable()) {
+                return "current";
+            }
+            if (findVersion(requested) != null) {
+                return requested;
+            }
+            List<ScriptVersion> versions = getVersions();
+            if (!versions.isEmpty()) {
+                return versions.get(0).getId();
+            }
+            return isCurrentAvailable() ? "current" : "";
+        }
+
+        public String getTo() {
+            String requested = param("to");
+            if ("current".equals(requested) && isCurrentAvailable()) {
+                return "current";
+            }
+            if (findVersion(requested) != null) {
+                return requested;
+            }
+            return isCurrentAvailable() ? "current" : getFrom();
+        }
+
+        public String getFromScript() {
+            String selection = getFrom();
+            if ("current".equals(selection)) {
+                String script = getCurrentScript();
+                return script == null ? "" : script;
+            }
+            ScriptVersion v = findVersion(selection);
+            return v == null ? "" : v.getScript();
+        }
+
+        public String getToScript() {
+            String selection = getTo();
+            if ("current".equals(selection)) {
+                String script = getCurrentScript();
+                return script == null ? "" : script;
+            }
+            ScriptVersion v = findVersion(selection);
+            return v == null ? "" : v.getScript();
+        }
+
+        public String getUnified() {
+            if (getJobName().isEmpty()) {
+                return "";
+            }
+            return String.join("\n", DiffService.unifiedDiff(getFromScript(), getToScript(), 3));
+        }
+
+        public List<DiffService.SideBySideRow> getSideBySide() {
+            if (getJobName().isEmpty()) {
+                return java.util.Collections.emptyList();
+            }
+            return DiffService.sideBySide(getFromScript(), getToScript());
+        }
+
+        public String getResult() {
+            return param("result");
+        }
+
+        public String getResultMessage() {
+            StaplerRequest req = Stapler.getCurrentRequest();
+            String message = req == null ? null : req.getParameter("message");
+            return message == null ? "" : message;
+        }
+
+        public String getResultClass() {
+            return resultAlertClass(getResult());
+        }
+
+        public String formatTime(long epochMillis) {
+            return formatTimestamp(epochMillis);
+        }
+
+        public int getHistoryMaxVersionsPerJob() {
+            PluginImpl store = PluginImpl.get();
+            return store == null ? PluginImpl.DEFAULT_HISTORY_MAX_VERSIONS_PER_JOB
+                    : store.getHistoryMaxVersionsPerJob();
+        }
+
+        public long getHistoryMaxTotalChars() {
+            PluginImpl store = PluginImpl.get();
+            return store == null ? PluginImpl.DEFAULT_HISTORY_MAX_TOTAL_CHARS
+                    : store.getHistoryMaxTotalChars();
+        }
+
+        public int getHistoryRetentionDays() {
+            PluginImpl store = PluginImpl.get();
+            return store == null ? PluginImpl.DEFAULT_HISTORY_RETENTION_DAYS
+                    : store.getHistoryRetentionDays();
+        }
+
+        public String escapeJs(String value) {
+            return value == null ? "" : value.replace("\\", "\\\\").replace("'", "\\'")
+                    .replace("\r", " ").replace("\n", " ");
+        }
+
+        @POST
+        public void doRollback(StaplerRequest req, StaplerResponse rsp) throws IOException {
+            SyncService.checkAdminPermission();
+            String job = req.getParameter("jobFullName");
+            String versionId = req.getParameter("versionId");
+            boolean skip = "true".equalsIgnoreCase(String.valueOf(req.getParameter("skipValidation")).trim());
+            JSONObject result = SyncService.rollback(versionId, job, skip);
+            String targetJob = job == null ? "" : job.trim();
+            String base = req.getContextPath() + "/manage/" + URL + "/history/";
+            String url = base + "?job=" + encode(targetJob)
+                    + "&result=" + encode(result.optString("status"))
+                    + "&message=" + encode(result.optString("message"));
+            rsp.sendRedirect2(url);
         }
     }
 
