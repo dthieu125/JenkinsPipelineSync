@@ -158,6 +158,85 @@ public class SyncDashboard extends ManagementLink {
         return SyncAuthService.MAX_DEVICES;
     }
 
+    public int getHistoryMaxVersionsPerJob() {
+        PluginImpl store = PluginImpl.get();
+        return store == null ? PluginImpl.DEFAULT_HISTORY_MAX_VERSIONS_PER_JOB : store.getHistoryMaxVersionsPerJob();
+    }
+
+    public long getHistoryMaxTotalChars() {
+        PluginImpl store = PluginImpl.get();
+        return store == null ? PluginImpl.DEFAULT_HISTORY_MAX_TOTAL_CHARS : store.getHistoryMaxTotalChars();
+    }
+
+    public int getHistoryRetentionDays() {
+        PluginImpl store = PluginImpl.get();
+        return store == null ? PluginImpl.DEFAULT_HISTORY_RETENTION_DAYS : store.getHistoryRetentionDays();
+    }
+
+    public int getHistoryMinVersions() { return PluginImpl.MIN_HISTORY_MAX_VERSIONS_PER_JOB; }
+    public int getHistoryMaxVersions() { return PluginImpl.MAX_HISTORY_MAX_VERSIONS_PER_JOB; }
+    public long getHistoryMinTotalChars() { return PluginImpl.MIN_HISTORY_MAX_TOTAL_CHARS; }
+    public long getHistoryMaxTotalCharsLimit() { return PluginImpl.MAX_HISTORY_MAX_TOTAL_CHARS; }
+    public int getHistoryMinRetentionDays() { return PluginImpl.MIN_HISTORY_RETENTION_DAYS; }
+    public int getHistoryMaxRetentionDays() { return PluginImpl.MAX_HISTORY_RETENTION_DAYS; }
+
+    public static final class HistoryJobRow {
+        private final String jobFullName;
+        private final int versionCount;
+        private final ScriptVersion latest;
+
+        HistoryJobRow(String jobFullName, int versionCount, ScriptVersion latest) {
+            this.jobFullName = jobFullName;
+            this.versionCount = versionCount;
+            this.latest = latest;
+        }
+
+        public String getJobFullName() { return jobFullName; }
+        public int getVersionCount() { return versionCount; }
+        public ScriptVersion getLatest() { return latest; }
+    }
+
+    public List<HistoryJobRow> getHistoryJobs() {
+        PluginImpl store = PluginImpl.get();
+        if (store == null) {
+            return java.util.Collections.emptyList();
+        }
+        List<HistoryJobRow> rows = new ArrayList<>();
+        for (String job : store.historyJobNames()) {
+            List<ScriptVersion> versions = store.listHistory(job);
+            if (!versions.isEmpty()) {
+                rows.add(new HistoryJobRow(job, versions.size(), versions.get(0)));
+            }
+        }
+        return rows;
+    }
+
+    public String getHistoryJobUrl(String jobFullName) {
+        return jobPath(jobFullName);
+    }
+
+    public String getHistoryUrl(String jobFullName) {
+        return "history/?job=" + encode(jobFullName);
+    }
+
+    public boolean historyJobExists(String jobFullName) {
+        return Jenkins.get().getItemByFullName(jobFullName) != null;
+    }
+
+    @POST
+    public void doSaveHistorySettings(StaplerRequest req, StaplerResponse rsp) throws IOException {
+        SyncService.checkAdminPermission();
+        JSONObject result = SyncService.updateHistorySettings(
+                req.getParameter("historyMaxVersionsPerJob"),
+                req.getParameter("historyMaxTotalChars"),
+                req.getParameter("historyRetentionDays"));
+        String status = "OK".equals(result.optString("status")) ? "OK" : "ERROR";
+        String message = "OK".equals(status)
+                ? "History retention settings saved."
+                : result.optString("message", "Failed to save history settings.");
+        redirect(rsp, req.getContextPath() + "/manage/" + URL + "/", status, message);
+    }
+
     /** Enrollment-code lifetime in minutes, derived from the authoritative TTL constant. */
     public long getEnrollmentTtlMinutes() {
         return enrollmentTtlMinutes();
@@ -272,6 +351,7 @@ public class SyncDashboard extends ManagementLink {
             case "NOT_ACTIONABLE":
             case "JOB_NOT_FOUND":
             case "UNSUPPORTED":
+            case "VALIDATION_FAILED":
                 return "script-sync-alert-error";
             default:
                 return "";

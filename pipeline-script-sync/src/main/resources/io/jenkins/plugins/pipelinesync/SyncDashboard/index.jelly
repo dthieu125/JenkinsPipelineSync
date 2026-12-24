@@ -90,6 +90,58 @@
           </j:otherwise>
         </j:choose>
       </section>
+      <section class="script-sync-history">
+        <h2>Version history</h2>
+        <p class="script-sync-muted">
+          Retained versions of applied inline scripts. Settings apply immediately and prune excess versions.
+        </p>
+        <form method="post" action="saveHistorySettings" name="saveHistorySettings" class="script-sync-settings-form">
+          <input type="hidden" name="${h.getCrumbRequestField()}" value="${h.getCrumb(request)}" />
+          <label for="historyMaxVersionsPerJob">Max versions per job</label>
+          <input type="text" id="historyMaxVersionsPerJob" name="historyMaxVersionsPerJob" value="${it.historyMaxVersionsPerJob}" />
+          <span class="script-sync-muted">(${it.historyMinVersions}-${it.historyMaxVersions}, default 50)</span>
+          <label for="historyMaxTotalChars">Max total chars</label>
+          <input type="text" id="historyMaxTotalChars" name="historyMaxTotalChars" value="${it.historyMaxTotalChars}" />
+          <span class="script-sync-muted">(${it.historyMinTotalChars}-${it.historyMaxTotalCharsLimit}, default 16777216)</span>
+          <label for="historyRetentionDays">Retention days</label>
+          <input type="text" id="historyRetentionDays" name="historyRetentionDays" value="${it.historyRetentionDays}" />
+          <span class="script-sync-muted">(${it.historyMinRetentionDays}-${it.historyMaxRetentionDays}, default 90)</span>
+          <button type="submit" class="jenkins-button jenkins-button--primary">Save history settings</button>
+        </form>
+        <j:choose>
+          <j:when test="${empty(it.historyJobs)}">
+            <p><em>No version history yet. History is recorded when a job is first reported or applied.</em></p>
+          </j:when>
+          <j:otherwise>
+            <table class="jenkins-table script-sync-table script-sync-history-jobs" width="100%">
+              <thead>
+                <tr><th>Job</th><th>Retained versions</th><th>Latest revision</th><th>Latest source</th>
+                    <th>Latest actor</th><th>Latest timestamp</th><th>Action</th></tr>
+              </thead>
+              <tbody>
+                <j:forEach var="row" items="${it.historyJobs}">
+                  <tr>
+                    <td>
+                      <j:choose>
+                        <j:when test="${it.historyJobExists(row.jobFullName)}">
+                          <a href="${rootURL}/${it.getHistoryJobUrl(row.jobFullName)}">${row.jobFullName}</a>
+                        </j:when>
+                        <j:otherwise><span>${row.jobFullName}</span> <span class="script-sync-muted">(deleted)</span></j:otherwise>
+                      </j:choose>
+                    </td>
+                    <td>${row.versionCount}</td>
+                    <td>r${row.latest.revision}</td>
+                    <td><span class="script-sync-status">${row.latest.source}</span></td>
+                    <td>${row.latest.actor}</td>
+                    <td>${it.formatTime(row.latest.timestamp)}</td>
+                    <td><a href="${rootURL}/manage/script-sync/${it.getHistoryUrl(row.jobFullName)}">View history</a></td>
+                  </tr>
+                </j:forEach>
+              </tbody>
+            </table>
+          </j:otherwise>
+        </j:choose>
+      </section>
       <p>
         <strong>${it.actionableCount}</strong> actionable change(s),
         ${it.totalCount} tracked in total.
