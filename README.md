@@ -49,8 +49,9 @@ A prebuilt, versioned plugin is included at [`dist/pipeline-script-sync-2.1.0.hp
   |    pending changes, devices, enrollment code hash, history, history settings     |
   +----------------------------------------------------------------------------------+
         ^                                  ^                              ^
-        | device token (X-Script-Sync-Token) | admin Basic auth              | admin Basic auth
-        | HTTPS recommended                | JENKINS_API_TOKEN env          | JENKINS_API_TOKEN env
+        | device token                     | admin Basic auth             | admin Basic auth
+        | (X-Script-Sync-Token)            | JENKINS_API_TOKEN env        | JENKINS_API_TOKEN env
+        | HTTPS recommended                |                              |
         |                                  |                              |
   +-----+----------------+     +-----------+-----------------+    +-------+----------------------+
   | watcher/setup.ps1    |     | watcher/watcher.ps1         |    | watcher/export.ps1           |
