@@ -7,6 +7,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-24
+
+Workflow expansion (Phase C): cross-platform CLI and VS Code extension, Git/PR review metadata, scoped authorization, web three-way merge, drift/snapshot detection, and CI helpers.
+
+### Added
+
+- Zero-dependency Node.js (>= 18) CLI `cli/scriptsync.js` with `cli/bin/scriptsync` (sh) and `cli/bin/scriptsync.cmd` wrappers, `cli/scriptsync.config.example.json`, and mock-server tests (`cli/tests/scriptsync.test.js`).
+  - Commands: `init`, `enroll`, `jobs`, `status`, `pull`, `push`, `diff`, `report`, `watch`, `git-review`, `validate`, `export`, `import`, `history`, `rollback`, `merge`, `drift`, `snapshot`.
+  - Exit codes: `0` success, `1` request/usage error, `2` drift/conflict/diff found.
+  - Config resolves credentials from environment variables or a separate `0600` token file; `enroll` never stores the raw token in the config. `push` sends optional optimistic `baseHash`.
+  - `watch` serializes cycles with a directory lock (`<stateDir>/locks/<name>.lock`) and stale-lock expiry; atomic file writes and last-synced hashes in the state file.
+  - `git-review` creates/switches a branch, commits the mapped file, optionally pushes, then reports the change with branch/commit/PR metadata.
+- Thin VS Code extension in `vscode-extension/` contributing **Script Sync: Pull**, **Push**, **Diff**, **Diff Preview** (`vscode.diff`), **Report Change**, and **Status** commands; no npm dependencies.
+- Git/PR review metadata on pending changes: `branch`, `commitSha`, `pullRequestUrl`. `POST /report` validates them (branch <= 200 chars without control chars, commit SHA 7–64 hex chars, PR URL http(s) <= 512 chars); dashboard list/detail show metadata and link the PR.
+- Scoped authorization for devices and Jenkins users:
+  - `ScopeMatcher` supports `*`/blank (all jobs), exact job/folder (folder covers descendants), `folder/*`, `folder/**`, glob `*`/`**`/`?`; max 64 patterns of 256 chars, `/` separators only.
+  - `SyncDevice` and `EnrollmentCode` store `scopes` (blank = legacy all-jobs). Dashboard enrollment form accepts comma-separated scopes; device table shows and edits scopes (`POST /script-sync-api/device/scope` and `POST /script-sync-api/deviceScope`, plus dashboard form `saveDeviceScope`).
+  - Device API filters `GET /jobs` by scope and returns `403 FORBIDDEN` for out-of-scope `status`/`pull`/`report`.
+  - Non-admin Jenkins users are authorized per item by Jenkins ACLs: `Item.READ` for `jobs`/`status`/`pull`, `Item.CONFIGURE` for `report`/`push`/`validate` (with `jobFullName`). Admin-only endpoints remain `ADMINISTER`-only.
+- Server-side three-way merge (`MergeService`, line-based diff3 using `java-diff-utils`):
+  - `GET /script-sync-api/merge?id=...` previews `base` (`oldScript`), `local` (`proposedScript`), and current remote script with conflict blocks (`base`, `local`, `remote` line arrays) and auto-merged preview.
+  - `POST /script-sync-api/merge` with `{id, resolutions}` accepts `local`, `remote`, `both`, or `base` per conflict, validates the result, applies it, marks the change `APPLIED`, and records a history version with source `merge` (or returns `UNCHANGED` when the merged result equals remote).
+  - Change detail page shows a three-way merge section for actionable changes with per-conflict selectors and **Resolve and apply** with CSRF.
+  - Stale push keeps the reported `oldScript` as the merge base while still updating status/baseHash as before.
+- Snapshots and drift detection:
+  - `DriftAlert` model and persisted alerts; periodic `AsyncPeriodicWork` runs when `driftCheckIntervalMinutes` has elapsed since the last persisted check (default 15, range 1–1440).
+  - `SyncService.runDriftCheck` scans inline jobs, seeds a first-sight `snapshot` history version, flags unrecorded Jenkins-side edits with deduplicated unacknowledged alerts (capped at 500), and records `snapshot` versions when requested.
+  - `GET /script-sync-api/drift` (status/alerts), `POST /script-sync-api/drift` actions `check`, `snapshot`, `ack`, `settings`; dashboard **Snapshots and drift** section with Check now, Snapshot now, Acknowledge, and interval form.
+- CI helpers and concurrency:
+  - `POST /script-sync-api/validate` validates a script (admin, or item-scoped user with `Item.CONFIGURE` on `jobFullName`) without touching jobs.
+  - Direct push (`{jobFullName, script, baseHash?}`) returns `409 CONFLICT` with `currentHash`/`expectedBaseHash` when the supplied `baseHash` is stale, without modifying the job.
+  - CLI `diff`/`drift`/`drift --check`/`merge` preview return exit 2 for diffs/conflicts/drift; `export`/`import` support CI restore.
+- New Java tests: `ScopeMatcherTest`, `MergeServiceTest`, `PhaseCScopeAuthorizationTest`, `PhaseCWorkflowTest`; `GeneratedCode` page shows job scope.
+- `cli/` and `vscode-extension/` added to the repository; `.gitignore` now ignores `.scriptsync.json` and `.scriptsync/` local state/token files.
+
+### Changed
+
+- Plugin version bumped to **2.2.0**; Maven builds `pipeline-script-sync-2.2.0.hpi` and `dist/` keeps 1.0.0, 2.0.0, and 2.1.0 alongside 2.2.0.
+- `POST /report` JSON keeps existing fields and adds `branch`, `commitSha`, `pullRequestUrl`.
+- Dashboard lists/detail show Git/PR metadata, device scope editing, merge resolution, and drift/snapshot controls; job scope is displayed in the generated-code view.
+- `GET /script-sync-api/jobs` for device actors includes `scope`; `POST /validate` maps `VALIDATION_FAILED` to `422` and `FORBIDDEN` to `403`.
+- Pending change model, device/code models, and plugin XML gain optional fields with defaults so 2.0.0/2.1.0 XML loads unchanged.
+
+### Security
+
+- Device tokens remain limited to `jobs`, `status`, `pull`, `report`, now additionally restricted by job/folder scope; empty/absent scope preserves legacy all-jobs behavior.
+- Non-admin Jenkins users gain no global authority: item-scoped `Item.READ`/`Item.CONFIGURE` checks run under the user's ACL; global operations (`export`, `import`, `history`, `rollback`, `dismiss`, `revoke`, `merge`, `drift`, device scope, dashboard) remain `ADMINISTER`-only.
+- CLI never requires a raw token in config: credentials come from environment variables or a separate token file written with `0600` permissions where supported; `enroll` removes token fields from config before writing.
+- Report metadata is validated (no control chars; http(s) PR URL only) before storage.
+- Merge resolution, drift acknowledgement, snapshot, and settings require admin and CSRF on dashboard forms; validation failures never enter history and never mutate jobs.
+- Existing 2.0.0/2.1.0 attribution, fail-closed validation, audit, and CSRF rules are unchanged.
+
+### Upgrade notes
+
+- Backward compatible with 2.1.0 plugin XML, watchers, and admin scripts; new model fields are optional and default to legacy behavior (all-jobs device scope, no drift alerts, no Git metadata).
+- `dist/` keeps `pipeline-script-sync-1.0.0.hpi`, `pipeline-script-sync-2.0.0.hpi`, and `pipeline-script-sync-2.1.0.hpi` alongside `dist/pipeline-script-sync-2.2.0.hpi`.
+- Manual verification on real Jenkins/Windows/VS Code for Phase C remains pending; automated Java tests and Node mock-server tests pass, and `node --check` validates the extension/CLI syntax.
+
 ## [2.1.0] - 2026-12-22
 
 Inline pipeline management: export/import, validation, version history and rollback (Phase B).

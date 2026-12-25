@@ -10,6 +10,8 @@ watcher/*.token.bak-*
 .env
 *.secret
 *.token
+.scriptsync.json
+.scriptsync/
 
 # Local review notes (not published)
 review.md

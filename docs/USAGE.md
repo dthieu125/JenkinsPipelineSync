@@ -8,15 +8,26 @@
 - Sửa script trên Jenkins → watcher **tự pull** về file local.
 - Cả hai bên cùng sửa → **conflict**: watcher mở `code --diff` trong VS Code để giải quyết thủ công (chỉ mở một lần cho mỗi cặp revision xung đột).
 
-Artifact plugin đã build sẵn, có version: [`dist/pipeline-script-sync-2.1.0.hpi`](../dist/pipeline-script-sync-2.1.0.hpi). Các bản [`dist/pipeline-script-sync-2.0.0.hpi`](../dist/pipeline-script-sync-2.0.0.hpi) và [`dist/pipeline-script-sync-1.0.0.hpi`](../dist/pipeline-script-sync-1.0.0.hpi) vẫn được giữ cho cài đặt cũ. Xem lịch sử thay đổi tại [`CHANGELOG.md`](../CHANGELOG.md) và sơ đồ luồng hoạt động chi tiết tại [`README.md` mục How it works](../README.md#how-it-works).
+Artifact plugin đã build sẵn, có version: [`dist/pipeline-script-sync-2.2.0.hpi`](../dist/pipeline-script-sync-2.2.0.hpi). Các bản [`dist/pipeline-script-sync-2.1.0.hpi`](../dist/pipeline-script-sync-2.1.0.hpi), [`dist/pipeline-script-sync-2.0.0.hpi`](../dist/pipeline-script-sync-2.0.0.hpi) và [`dist/pipeline-script-sync-1.0.0.hpi`](../dist/pipeline-script-sync-1.0.0.hpi) vẫn được giữ cho cài đặt cũ. Xem lịch sử thay đổi tại [`CHANGELOG.md`](../CHANGELOG.md) và sơ đồ luồng hoạt động chi tiết tại [`README.md` mục How it works](../README.md#how-it-works).
+
+**Mới trong 2.2.0 (Phase C):**
+
+- CLI Node.js đa nền tảng `cli/scriptsync.js` (không dependency) + wrapper `cli/bin/scriptsync` / `cli/bin/scriptsync.cmd`; lệnh `init/enroll/jobs/status/pull/push/diff/report/watch/git-review/validate/export/import/history/rollback/merge/drift/snapshot`, exit code CI-friendly (`0`/`1`/`2`), token chỉ từ env/token file `0600`, khóa thư mục cho `watch`.
+- VS Code extension mỏng `vscode-extension/` gọi CLI (Pull/Push/Diff/Diff Preview/Report/Status).
+- Metadata Git/PR trên pending change (`branch`, `commitSha`, `pullRequestUrl`) và hiển thị/link trong dashboard.
+- Scope device theo job/folder (`folder`, `folder/*`, `folder/**`, glob `*`/`**`/`?`; rỗng = tất cả job) và user Jenkins item-scoped (`Item.READ`/`Item.CONFIGURE`); sửa scope device trong dashboard.
+- 3-way merge phía server + chọn xung đột trên web (base/local/remote, chọn `local|remote|both|base`).
+- Snapshot định kỳ + cảnh báo drift khi script bị sửa trực tiếp trên Jenkins UI ngoài luồng report/push/import/rollback/merge.
+- CI helpers: `POST /validate`, optimistic `baseHash` cho direct push (`409 CONFLICT` nếu stale), `diff --check`/`drift` exit 2.
 
 ## 1. Thành phần
 
 ```
 pipeline-script-sync/                # Jenkins plugin (Java 17, Jenkins >= 2.479.3)
-  target/pipeline-script-sync-2.1.0.hpi  # artifact sau khi build
+  target/pipeline-script-sync-2.2.0.hpi  # artifact sau khi build
 dist/
-  pipeline-script-sync-2.1.0.hpi     # artifact 2.1.0 cài lên Jenkins (hiện tại)
+  pipeline-script-sync-2.2.0.hpi     # artifact 2.2.0 cài lên Jenkins (hiện tại)
+  pipeline-script-sync-2.1.0.hpi     # artifact 2.1.0
   pipeline-script-sync-2.0.0.hpi     # artifact 2.0.0
   pipeline-script-sync-1.0.0.hpi     # artifact 1.0.0 (cho cài đặt cũ)
 watcher/
@@ -28,6 +39,16 @@ watcher/
   config.sample.json                 # cấu hình mẫu kiểu device token
   config.admin.sample.json           # cấu hình mẫu admin CLI cho export/import
   tests/                             # parse check + simulation harness PowerShell
+cli/
+  scriptsync.js                      # CLI Node.js >= 18 đa nền tảng, không dependency (2.2.0)
+  bin/scriptsync                     # launcher POSIX
+  bin/scriptsync.cmd                 # launcher Windows
+  scriptsync.config.example.json     # cấu hình mẫu (token qua env/token file)
+  tests/scriptsync.test.js           # test Node với mock HTTP server
+vscode-extension/
+  package.json                       # manifest/commands/settings (2.2.0)
+  extension.js                       # wrapper child_process gọi CLI
+  README.md                          # hướng dẫn extension
 docs/USAGE.md                        # tài liệu này
 CHANGELOG.md                         # lịch sử version
 LICENSE                              # MIT License
@@ -44,7 +65,7 @@ LICENSE                              # MIT License
 
    Nếu `java`/`mvn` chưa có trên `PATH`, hãy cài JDK 17+ và Maven 3.9+ rồi set `JAVA_HOME`/`MAVEN_HOME`. Repo không kèm file `%USERPROFILE%\tools\env.ps1`; nếu máy bạn có helper đó thì có thể load trước khi chạy.
 
-2. **Cài lên Jenkins thật:** Manage Jenkins → Plugins → Advanced → Upload Plugin → chọn `dist/pipeline-script-sync-2.1.0.hpi` (hoặc file versioned trong `pipeline-script-sync/target/` sau khi build). Các bản `dist/pipeline-script-sync-2.0.0.hpi` và `dist/pipeline-script-sync-1.0.0.hpi` vẫn có thể cài cho hệ thống cũ; 2.1.0 tương thích ngược với 2.0.0 (XML cũ tự nhận default history/settings, watcher 2.0.0 vẫn chạy).
+2. **Cài lên Jenkins thật:** Manage Jenkins → Plugins → Advanced → Upload Plugin → chọn `dist/pipeline-script-sync-2.2.0.hpi` (hoặc file versioned trong `pipeline-script-sync/target/` sau khi build). Các bản `dist/pipeline-script-sync-2.1.0.hpi`, `dist/pipeline-script-sync-2.0.0.hpi` và `dist/pipeline-script-sync-1.0.0.hpi` vẫn có thể cài cho hệ thống cũ; 2.2.0 tương thích ngược với 2.1.0/2.0.0 (field XML mới đều optional, scope rỗng = tất cả job như cũ, watcher 2.1.0/2.0.0 vẫn chạy).
 3. Yêu cầu: Jenkins **≥ 2.479.3**. Plugin khai báo dependency với `workflow-job`, `workflow-cps` (và các transitive dependency như `workflow-api`, `workflow-step-api`, `workflow-support`, `script-security`, `scm-api`, `structs`, `ionicons-api`). Jenkins sẽ tự resolve/cài các dependency cần thiết từ Update Center khi upload HPI.
 
 ### Build từ source
@@ -64,9 +85,9 @@ mvn -B clean package
 
 Kết quả có version:
 
-- `pipeline-script-sync/target/pipeline-script-sync-2.1.0.hpi`
-- `dist/pipeline-script-sync-2.1.0.hpi` (do `build.ps1` copy)
-- `dist/pipeline-script-sync-2.0.0.hpi` và `dist/pipeline-script-sync-1.0.0.hpi` được giữ nguyên; build không xoá artifact cũ trong `dist/`.
+- `pipeline-script-sync/target/pipeline-script-sync-2.2.0.hpi`
+- `dist/pipeline-script-sync-2.2.0.hpi` (do `build.ps1` copy)
+- `dist/pipeline-script-sync-2.1.0.hpi`, `dist/pipeline-script-sync-2.0.0.hpi` và `dist/pipeline-script-sync-1.0.0.hpi` được giữ nguyên; build không xoá artifact cũ trong `dist/`.
 
 ## 3. Đăng ký thiết bị và cấu hình watcher
 
@@ -242,10 +263,11 @@ Watcher cảnh báo nếu URL không phải localhost dùng HTTP thường vì A
 
 Base path: `/script-sync-api`
 
-Hai loại xác thực:
+Ba loại xác thực:
 
-- **Admin:** session Jenkins hoặc HTTP Basic với user + API token Jenkins. Request admin gọi được mọi endpoint, kể cả các endpoint mới ở 2.1.0.
-- **Device token:** header `X-Script-Sync-Token: pss_...` do `/script-sync-api/enroll` trả về một lần. Device token **chỉ** gọi được `GET /jobs`, `GET /status`, `GET /pull`, `POST /report`; mọi endpoint khác (kể cả `export`, `import`, `history`, `rollback`) trả `403 FORBIDDEN`.
+- **Admin:** session Jenkins hoặc HTTP Basic với user + API token Jenkins có `ADMINISTER`. Request admin gọi được mọi endpoint, kể cả các endpoint mới ở 2.1.0/2.2.0 (`export`, `import`, `history`, `rollback`, `validate`, `merge`, `drift`, `device/scope`, ...).
+- **User Jenkins item-scoped (2.2.0):** user không có `ADMINISTER` nhưng được Jenkins item ACL cấp quyền trên job. `Item.READ` cho phép `jobs`, `status`, `pull` với job đó; `Item.CONFIGURE` cho phép `report`, `push`, `validate` (validate của non-admin bắt buộc có `jobFullName`). Các endpoint còn lại trả `403 FORBIDDEN`.
+- **Device token:** header `X-Script-Sync-Token: pss_...` do `/script-sync-api/enroll` trả về một lần. Device token **chỉ** gọi được `GET /jobs`, `GET /status`, `GET /pull`, `POST /report` trong phạm vi scope của device (scope rỗng = tất cả job như cũ); mọi endpoint khác (kể cả `export`, `import`, `history`, `rollback`, `merge`, `drift`, `validate`, `device/scope`) trả `403 FORBIDDEN`.
 
 `POST /script-sync-api/enroll` cố ý không cần xác thực; mã enrollment một lần chính là credential. Các endpoint khác không cho anonymous; request không có session/Basic admin và không có device header hợp lệ giữ nguyên response `403` của Jenkins. Admin thắng khi cả hai cùng có mặt.
 
@@ -253,16 +275,20 @@ Hai loại xác thực:
 
 | Endpoint | Method | Admin | Device token |
 |---|---|---|---|
-| `/jobs` | GET | Có | Có |
-| `/status` | GET | Có | Có |
-| `/pull` | GET | Có | Có |
-| `/report` | POST | Có | Có |
+| `/jobs` | GET | Có | Có (lọc theo scope; user item-scoped thấy job có `Item.READ`) |
+| `/status` | GET | Có | Có (trong scope; user item-scoped cần `Item.READ`) |
+| `/pull` | GET | Có | Có (trong scope; user item-scoped cần `Item.READ`) |
+| `/report` | POST | Có | Có (trong scope; user item-scoped cần `Item.CONFIGURE`) |
 | `/enroll` | POST | Mã enrollment một lần (không cần auth admin/device) | – |
 | `/export` | GET | Có | `403 FORBIDDEN` |
 | `/import` | POST | Có | `403 FORBIDDEN` |
 | `/history` | GET | Có | `403 FORBIDDEN` |
 | `/rollback` | POST | Có | `403 FORBIDDEN` |
-| `/push` | POST | Có | `403 FORBIDDEN` |
+| `/push` | POST | Có | User item-scoped cần `Item.CONFIGURE`; device `403 FORBIDDEN` |
+| `/validate` | POST | Có | User item-scoped cần `Item.CONFIGURE` + `jobFullName`; device `403 FORBIDDEN` |
+| `/merge` | GET/POST | Có | `403 FORBIDDEN` |
+| `/drift` | GET/POST | Có | `403 FORBIDDEN` |
+| `/device/scope` | POST | Có | `403 FORBIDDEN` |
 | `/dismiss` | POST | Có | `403 FORBIDDEN` |
 | `/revoke` | POST | Có | `403 FORBIDDEN` |
 
@@ -273,20 +299,28 @@ Dashboard và các form của nó (generate code, revoke, prune, push, dismiss, 
 | `/script-sync-api/jobs` | GET | Admin hoặc device | – | danh sách job + `scriptHash`, `definitionType`, `actionableChanges`, số `pendingChanges` actionable |
 | `/script-sync-api/status?job=X` | GET | Admin hoặc device | query `job` | hash, `definitionType`, số change actionable và mảng `actionableChanges` của 1 job |
 | `/script-sync-api/pull?job=X` | GET | Admin hoặc device | query `job` | script hiện tại của job (`script`, `scriptHash`, `sandbox`, ...) |
-| `/script-sync-api/report` | POST | Admin hoặc device | JSON `{jobFullName, script, localPath?, note?}` | `REPORTED`/`UNCHANGED` + unified diff; report từ device có `reportedBy` = `device:<tên>` |
-| `/script-sync-api/enroll` | POST | Mã một lần | JSON `{code, deviceName}` | `200 ENROLLED` kèm `deviceId`, `deviceName`, `token`, `createdAt`; token chỉ hiện một lần |
+| `/script-sync-api/report` | POST | Admin, user item-scoped (`CONFIGURE`), hoặc device trong scope | JSON `{jobFullName, script, localPath?, note?, branch?, commitSha?, pullRequestUrl?}` | `REPORTED`/`UNCHANGED` + unified diff và metadata Git; report từ device có `reportedBy` = `device:<tên>` |
+| `/script-sync-api/enroll` | POST | Mã một lần (mang scope admin chọn khi tạo mã) | JSON `{code, deviceName}` | `200 ENROLLED` kèm `deviceId`, `deviceName`, `token`, `createdAt`, `scopes`; token chỉ hiện một lần |
 | `/script-sync-api/revoke` | POST | Chỉ admin | JSON `{deviceId}` | `REVOKED` kèm `alreadyRevoked`, hoặc `404 DEVICE_NOT_FOUND` |
-| `/script-sync-api/push` | POST | Chỉ admin | JSON `{id}` hoặc `{jobFullName, script}`, query tùy chọn `skipValidation=true` | `APPLIED`/`STALE`/`UNCHANGED`/`VALIDATION_FAILED` hoặc mã lỗi; device token nhận `403 FORBIDDEN` |
+| `/script-sync-api/push` | POST | Admin hoặc user item-scoped (`CONFIGURE`) | JSON `{id}` hoặc `{jobFullName, script, baseHash?}`, query tùy chọn `skipValidation=true` | `APPLIED`/`STALE`/`UNCHANGED`/`VALIDATION_FAILED`, hoặc `409 CONFLICT` kèm `currentHash`/`expectedBaseHash` nếu `baseHash` stale; device token nhận `403 FORBIDDEN` |
 | `/script-sync-api/dismiss` | POST | Chỉ admin | JSON `{id}` | `DISMISSED`; device token nhận `403 FORBIDDEN` |
 | `/script-sync-api/export` | GET | Chỉ admin | query `limit=1..100` (mặc định 25), `cursor` | trang job inline + `nextCursor`, `totalInline`, `unsupported`; device token nhận `403 FORBIDDEN` |
 | `/script-sync-api/import` | POST | Chỉ admin | JSON `{jobFullName, script, createMissing?, dryRun?}`, query tùy chọn `skipValidation=true` | `DRY_RUN`/`APPLIED`/`UNCHANGED`/`SKIPPED`/`UNSUPPORTED` (`409`)/`VALIDATION_FAILED` (`422`); device token nhận `403 FORBIDDEN` |
 | `/script-sync-api/history?job=X` | GET | Chỉ admin | query `job` | metadata job + mảng `versions` (không có nội dung script); device token nhận `403 FORBIDDEN` |
 | `/script-sync-api/rollback` | POST | Chỉ admin | JSON `{versionId, jobFullName}`, query tùy chọn `skipValidation=true` | `APPLIED` (tạo version nguồn `rollback`) hoặc `UNCHANGED`/lỗi; device token nhận `403 FORBIDDEN` |
+| `/script-sync-api/validate` | POST | Admin hoặc user item-scoped (`CONFIGURE` + `jobFullName`) | JSON `{script, jobFullName?}` | `{status, valid, declarative, errors}`; `422 VALIDATION_FAILED` hoặc `403 FORBIDDEN`; không sửa job |
+| `/script-sync-api/merge?id=X` | GET | Chỉ admin | query `id` | preview 3-way: `baseHash`, `localHash`, `remoteHash`, `baseMatchesRemote`, `localMatchesRemote`, `conflictCount`, `conflicts` (`index`, `baseStartLine`, `baseEndLine`, `base`, `local`, `remote`), `merged`, `mergedHash` |
+| `/script-sync-api/merge` | POST | Chỉ admin | JSON `{id, resolutions}`, query tùy chọn `skipValidation=true` | `APPLIED` (history source `merge`), `UNCHANGED` (merged trùng remote, change vẫn chuyển `APPLIED`), `409 NOT_ACTIONABLE`, `422 VALIDATION_FAILED`, hoặc lỗi khác |
+| `/script-sync-api/drift` | GET | Chỉ admin | – | `{status, lastCheckedAt, intervalMinutes, unacknowledged, alerts[]}` |
+| `/script-sync-api/drift` | POST | Chỉ admin | JSON `{action, alertId?, intervalMinutes?}` với `action` là `check`, `snapshot`, `ack`, hoặc `settings` | check/snapshot: `{status, checkedAt, jobCount, driftCount, snapshotCount, snapshot, drifts[], snapshottedJobs[], modified}`; ack: `ACKNOWLEDGED`; settings: `{status, driftCheckIntervalMinutes}` |
+| `/script-sync-api/device/scope` (và `/deviceScope`) | POST | Chỉ admin | JSON `{deviceId, scopes}` (chuỗi phân tách dấu phẩy hoặc mảng; rỗng = tất cả job) | trả device đã cập nhật scope, hoặc `404 DEVICE_NOT_FOUND` / `400 BAD_REQUEST` |
 
 Lưu ý:
 
 - Các endpoint thay đổi state chỉ nhận **POST** với `Content-Type: application/json`; content type khác trả `415`, gọi GET bị từ chối. Body giới hạn 2 MB (`413 TOO_LARGE`); script giới hạn 1 MB và không được rỗng/toàn khoảng trắng.
-- Mã lỗi HTTP: `400 BAD_REQUEST`, `401 UNAUTHORIZED` (device token sai/bị revoke) hoặc `INVALID_CODE`, `403 FORBIDDEN`, `404 JOB_NOT_FOUND`/`NOT_FOUND`/`DEVICE_NOT_FOUND`, `409` cho `NOT_ACTIONABLE`/`UNSUPPORTED`/`LIMIT_REACHED`/`DEVICE_LIMIT_REACHED`, `413 TOO_LARGE`, `422 VALIDATION_FAILED` (script không qua validate), `429 TOO_MANY_ATTEMPTS` khi throttle enrollment (kèm `Retry-After`), và `500 ERROR` cho lỗi xử lý/lưu trữ.
+- Mã lỗi HTTP: `400 BAD_REQUEST`, `401 UNAUTHORIZED` (device token sai/bị revoke) hoặc `INVALID_CODE`, `403 FORBIDDEN` (device ngoài scope, thiếu item permission, hoặc endpoint admin-only), `404 JOB_NOT_FOUND`/`NOT_FOUND`/`DEVICE_NOT_FOUND`, `409` cho `NOT_ACTIONABLE`/`UNSUPPORTED`/`LIMIT_REACHED`/`DEVICE_LIMIT_REACHED`/`CONFLICT` (`baseHash` stale), `413 TOO_LARGE`, `422 VALIDATION_FAILED` (script không qua validate), `429 TOO_MANY_ATTEMPTS` khi throttle enrollment (kèm `Retry-After`), và `500 ERROR` cho lỗi xử lý/lưu trữ.
+- Metadata Git của report: `branch` <= 200 ký tự không có control char; `commitSha` 7–64 ký tự hex; `pullRequestUrl` là URL http(s) <= 512 ký tự, không khoảng trắng/control char. Metadata sai trả `400 BAD_REQUEST`.
+- Scope pattern (`ScopeMatcher`): rỗng hoặc `*` = tất cả job; tên job/folder chính xác (folder khớp cả descendant); `folder/*` con trực tiếp; `folder/**` mọi descendant; glob `*` (một segment), `**` (mọi), `?`. Tối đa 64 pattern, mỗi pattern 256 ký tự; chỉ dùng `/`, không segment rỗng, không control char.
 - Mã enrollment được chuẩn hoá bằng cách trim, bỏ dấu gạch/khoảng trắng và viết hoa; phải gồm 32 ký tự Crockford Base32 (`^[0-9A-HJKMNP-TV-Z]{32}$`), hết hạn sau 15 phút, dùng một lần. 10 lần thất bại trong 60 giây trả `429` kèm `Retry-After`.
 - Jenkins chỉ lưu hash SHA-256 của device token và mã enrollment. Device token bắt đầu bằng `pss_` (47 ký tự, 256 bit) và chỉ trả về một lần ở `/enroll` với `Cache-Control: no-store`.
 - `scriptHash` là SHA-256 hex lowercase trên UTF-8 bytes, khớp với watcher PowerShell kể cả tiếng Việt và CRLF/LF. `localPath`/`note` được cắt bớt theo giới hạn metadata của plugin.
@@ -477,12 +511,101 @@ powershell -ExecutionPolicy Bypass -File watcher\import.ps1 `
 
 ### 6.6 Nâng cấp và tương thích
 
-- Watcher 2.0.0 (device token hoặc legacy Basic) tiếp tục hoạt động với plugin 2.1.0; các endpoint cũ giữ contract, trừ `VALIDATION_FAILED` mới (`422`) và `ERROR` nay trả `500`.
-- Plugin XML cũ không có history/settings sẽ tự dùng default (50 version/job, 16 MiB, 90 ngày); dữ liệu changes/devices cũ được giữ nguyên.
+- Watcher 2.0.0/2.1.0 và các script export/import hiện có tiếp tục hoạt động với plugin 2.2.0; các endpoint cũ giữ contract (thêm field tùy chọn, `baseHash` tùy chọn).
+- Plugin XML 2.0.0/2.1.0 tự dùng default cho field mới: `scopes` rỗng = tất cả job như cũ, chưa có drift alert/interval, pending change chưa có metadata Git (null); dữ liệu changes/devices/history cũ được giữ nguyên.
 - `pipeline-model-definition` là dependency chỉ dùng cho validation Declarative (không bắt buộc khi load plugin); thiếu plugin thì validation Declarative fail-closed, có thể override bằng admin.
-- `dist/` giữ đủ `pipeline-script-sync-1.0.0.hpi`, `pipeline-script-sync-2.0.0.hpi`, `pipeline-script-sync-2.1.0.hpi`.
+- `dist/` giữ đủ `pipeline-script-sync-1.0.0.hpi`, `pipeline-script-sync-2.0.0.hpi`, `pipeline-script-sync-2.1.0.hpi`, và thêm `pipeline-script-sync-2.2.0.hpi`.
 
-## 7. Gợi ý trải nghiệm VS Code (giải gốc rễ "không có gợi ý")
+## 7. Phase C 2.2.0 — CLI đa nền tảng, scope, Git/PR, 3-way merge, drift, CI
+
+### 7.1 CLI Node.js đa nền tảng
+
+`cli/scriptsync.js` chạy trên Node.js >= 18 (không dependency), dùng được trên Windows/macOS/Linux. Chạy trực tiếp `node cli/scriptsync.js ...` hoặc wrapper `cli/bin/scriptsync` (POSIX) / `cli/bin/scriptsync.cmd` (Windows). Copy `cli/scriptsync.config.example.json` thành `.scriptsync.json` (hoặc truyền `--config <path>` / đặt `SCRIPTSYNC_CONFIG`).
+
+| Field config | Ý nghĩa |
+|---|---|
+| `jenkinsUrl` | URL gốc Jenkins, gồm context path (ví dụ `http://localhost:8080/jenkins`). |
+| `userId` | User Jenkins cho Basic auth (admin hoặc user item-scoped). Có thể bỏ nếu chỉ dùng device token. |
+| `apiTokenEnv` | Tên biến môi trường chứa API token Jenkins (mặc định `JENKINS_API_TOKEN`). Không bao giờ để token thô trong config. |
+| `tokenEnv` / `tokenFile` | Nguồn device token: tên biến môi trường hoặc file token riêng (mặc định `.scriptsync/token`, ghi quyền `0600` nếu hệ điều hành hỗ trợ). |
+| `stateDir` / `stateFile` | Nơi lưu `state.json` (hash lần sync trước) và `locks/` (mặc định `.scriptsync`). |
+| `jobs` | Map đường dẫn local → tên job Jenkins đầy đủ. Đường dẫn tương đối tính từ thư mục config. |
+| `pollIntervalMs` / `lockStaleMs` | Chu kỳ poll của `watch` (mặc định 5000 ms) và thời hạn lock stale (mặc định 300000 ms). |
+
+Luồng cơ bản:
+
+```bash
+node cli/scriptsync.js init --url http://localhost:8080/jenkins --user admin \
+  --api-token-env JENKINS_API_TOKEN
+node cli/scriptsync.js enroll --code ABCD-EFGH-... --device-name WORKSTATION-01
+
+node cli/scriptsync.js jobs
+node cli/scriptsync.js status --job team/deploy
+node cli/scriptsync.js pull --job team/deploy
+node cli/scriptsync.js diff --job team/deploy
+node cli/scriptsync.js push --job team/deploy
+node cli/scriptsync.js report --job team/deploy --note "review me" \
+  --branch feature/demo --commit-sha 0123456789abcdef --pr-url https://github.com/acme/repo/pull/42
+node cli/scriptsync.js validate --job team/deploy
+node cli/scriptsync.js history --job team/deploy
+node cli/scriptsync.js watch --once
+```
+
+- `init` ghi config không chứa token (`--force` ghi đè; `--jobs-file` nạp map `jobs`). Nếu truyền `--code`/`--device-name` thì enroll luôn. `enroll` POST `{code, deviceName}` tới `/enroll`, ghi token trả về vào `tokenFile` (`0600` trên POSIX), không ghi vào config; mã sai không ghi đè token cũ.
+- `pull` ghi file local atomic và lưu hash vào state. `push` gửi `baseHash` lấy từ state (hoặc `--base-hash`); nếu Jenkins đã đổi từ lúc quan sát hash, server trả `CONFLICT` (exit 2) và không sửa job. `--no-base-hash` tắt kiểm tra; `--skip-validation` là override admin.
+- `diff` in unified diff local → Jenkins, exit `2` khi có khác biệt (`--check` tương đương, `--json` cho output máy đọc). File local chưa tồn tại được diff như rỗng.
+- `report` gửi nội dung file local kèm `--note`, `--branch`, `--commit-sha`, `--pr-url` nếu có.
+- `watch` chạy chu kỳ poll: thiếu file local → pull; local không đổi, Jenkins đổi → pull; Jenkins không đổi, local đổi → push kèm `baseHash`; cả hai đổi → report thay đổi local để review. Khóa thư mục `<stateDir>/locks/<name>.lock` tuần tự hóa chu kỳ và tự hết hạn khóa stale (`lockStaleMs`); `--once` chạy một chu kỳ, `--cycles N` giới hạn vòng lặp, `--dry-run` chỉ in hành động dự kiến không ghi file/state.
+- `git-review` checkout/tạo `--branch`, commit file được map với `--message`, tùy chọn push (`--remote`, bỏ qua bằng `--no-push`), rồi report kèm branch, commit SHA và PR URL nếu có.
+- `export` phân trang `/export` (mặc định `--limit 100`, hoặc `--out <file>`) thành `{jobs, totalInline, unsupported}`. `import` gửi từng job tới `/import` (`--create-missing`, `--dry-run`, `--skip-validation`).
+- `merge --id <changeId>` xem preview 3-way và exit 2 khi còn conflict; `--resolve local,remote` (hoặc `--apply` khi tự merge không conflict) gửi resolutions để apply.
+- `drift` xem alert và exit 2 khi còn drift chưa ack; `drift --check` chạy kiểm tra và exit 2 khi phát hiện drift; `drift --ack <id>` (hoặc `--ack` để ack tất cả) ack; `drift --interval <minutes>` đổi chu kỳ kiểm tra (1–1440). `snapshot` ghi snapshot version cho mọi job inline.
+- Exit code ổn định cho CI: `0` thành công, `1` lỗi request/usage/validation, `2` có drift/conflict/diff. Lỗi in ra stderr dạng `scriptsync: <message>`.
+- Chạy test CLI: `node --test cli/tests/scriptsync.test.js` (dùng mock HTTP server cục bộ, không cần Jenkins thật).
+
+### 7.2 VS Code extension 2.2.0
+
+`vscode-extension/` là wrapper `child_process` mỏng gọi `cli/scriptsync.js`, không dependency npm. Load như unpacked extension, cấu hình `scriptSync.cliPath` (mặc định `node`), `scriptSync.cliScript` (mặc định `cli/scriptsync.js`), `scriptSync.configPath` (mặc định `.scriptsync.json`), và tùy chọn `scriptSync.job`. Command: **Script Sync: Pull**, **Push**, **Diff**, **Diff Preview** (`vscode.diff` giữa file local và script Jenkins tải về file tạm), **Report Change**, **Status**. Push conflict hiện cảnh báo, không ghi đè.
+
+### 7.3 Scope device và user item-scoped
+
+- **Scope device:** khi tạo enrollment code trong dashboard (hoặc form/API enroll), nhập scope phân tách dấu phẩy; bảng device trong dashboard hiển thị scope và cho admin sửa sau (`POST /script-sync-api/device/scope` hoặc form `saveDeviceScope`). Pattern: rỗng/`*` = tất cả job; `folder` = job chính xác hoặc mọi descendant; `folder/*` = con trực tiếp; `folder/**` = mọi descendant; glob `*` (một segment), `**` (mọi), `?`. Giới hạn 64 pattern, 256 ký tự mỗi pattern, chỉ dùng `/`. `status`/`pull` ngoài scope trả `403 FORBIDDEN`; `jobs` lọc bỏ job ngoài scope; `report` ngoài scope trả `FORBIDDEN`.
+- **User Jenkins item-scoped:** user không có `ADMINISTER` gọi được `jobs`/`status`/`pull` khi có `Item.READ` trên job, và `report`/`push`/`validate` (kèm `jobFullName`) khi có `Item.CONFIGURE`. Mọi thao tác admin-only toàn cục vẫn yêu cầu `ADMINISTER`.
+
+### 7.4 Git/PR review metadata
+
+`POST /report` nhận thêm `branch` (<= 200 ký tự, không control char), `commitSha` (7–64 ký tự hex), `pullRequestUrl` (http(s), <= 512 ký tự). Response và dashboard (list + detail) hiển thị các field này; dashboard link tới PR. Team dùng Git có thể chạy `git-review`, review/approve qua PR flow hiện có rồi push vào Jenkins; team không dùng Git vẫn dùng dashboard nội bộ.
+
+### 7.5 3-way merge trên web
+
+- `GET /script-sync-api/merge?id=<changeId>` (admin) trả preview: `base` (`oldScript`), `local` (`proposedScript`), `remote` (script Jenkins hiện tại), `baseMatchesRemote`, `localMatchesRemote`, `conflictCount`, `conflicts` (`index`, `baseStartLine`, `baseEndLine`, `base`/`local`/`remote` dạng mảng dòng), `merged`, các hash.
+- Trang change detail hiển thị mục 3-way khi base khác remote; admin chọn `local`, `remote`, `both` (local rồi remote), hoặc `base` cho từng conflict và bấm **Resolve and apply** (CSRF).
+- `POST /script-sync-api/merge` body `{id, resolutions}`: validate script merged, apply, chuyển change sang `APPLIED`, reconcile pending changes, ghi history version nguồn `merge` (actor admin hiện tại). Nếu script merged trùng script remote hiện tại: change vẫn `APPLIED` nhưng response `UNCHANGED` và không thêm history version. `resolutions` phải có đúng một phần tử mỗi conflict; thiếu/sai trả `400 BAD_REQUEST`. Stale push giữ `oldScript` làm base gốc để merge preview có nghĩa.
+
+### 7.6 Snapshot định kỳ và drift
+
+- Dashboard có mục **Snapshots and drift**: số alert chưa ack, lần kiểm tra cuối, chu kỳ (1–1440 phút, mặc định 15), nút **Check drift now**, **Snapshot now**, bảng alert với **Acknowledge**.
+- `GET /script-sync-api/drift`: `{status, lastCheckedAt, intervalMinutes, unacknowledged, alerts[]}`.
+- `POST /script-sync-api/drift`: `{action: "check"}` hoặc `"snapshot"` quét mọi job inline; `{action: "ack", alertId}` ack alert; `{action: "settings", intervalMinutes}` đổi chu kỳ.
+- Lần đầu thấy job luôn ghi baseline `snapshot` để lần check sau phát hiện drift. Khi hash hiện tại khác version mới nhất: tạo alert (dedupe theo job + actualHash khi chưa ack, tối đa 500 alert); nếu `snapshot` thì ghi thêm version nguồn `snapshot`. Task định kỳ (`AsyncPeriodicWork`) chạy mỗi phút và thực thi khi đã qua `driftCheckIntervalMinutes` kể từ lần check lưu trong plugin XML.
+
+### 7.7 Tích hợp CI và đồng thời
+
+- `POST /script-sync-api/validate` body `{script, jobFullName?}` chỉ validate, không sửa job; admin gọi không cần `jobFullName`, user item-scoped phải có `jobFullName`.
+- Direct push `{jobFullName, script, baseHash?}` trả `409 CONFLICT` kèm `currentHash`/`expectedBaseHash` nếu `baseHash` stale, không sửa job. `baseHash` khớp hoặc bỏ trống thì push bình thường.
+- CI dùng `diff --check`/`diff`, `drift`/`drift --check`, `merge` preview: exit `2` khi có khác biệt/conflict/drift; exit `1` cho lỗi request/usage/validation.
+- `watch` và CLI dùng lock thư mục theo workspace; server dùng optimistic concurrency (`baseHash`) để tránh ghi đè giữa nhiều workspace/agent.
+- Test Java Phase C: `ScopeMatcherTest`, `MergeServiceTest`, `PhaseCScopeAuthorizationTest`, `PhaseCWorkflowTest`; UI test `SyncDashboardSetupUiTest` có kiểm tra scope/merge/drift/metadata.
+
+### 7.8 Kiểm tra thủ công còn pending (2.2.0)
+
+Các mục sau **chưa chạy thật** trong môi trường Jenkins/Windows/browser/VS Code thật và phải giữ trạng thái pending cho tới khi thực sự chạy:
+
+- Phase A Task 29 (16 kiểm tra thủ công trên Windows PowerShell 5.1 + Jenkins dev `mvn hpi:run`).
+- Phase B Task 17 (checklist thủ công trên Jenkins thật).
+- Phase C: scope device trên Jenkins thật (jobs/status/pull/report trong/ngoài scope, sửa scope trong dashboard), user item-scoped với matrix/role authorization thật, periodic drift task chạy theo phút, 3-way merge UI trên browser thật, VS Code extension trong host VS Code thật, CLI chạy thật trên Windows/macOS/Linux với Jenkins thật, `git-review` với remote/PR thật.
+
+## 8. Gợi ý trải nghiệm VS Code (giải gốc rễ "không có gợi ý")
 
 Cài 2 extension trong VS Code:
 
@@ -491,7 +614,7 @@ Cài 2 extension trong VS Code:
 
 Kết hợp với `code --diff` từ watcher khi có conflict → trải nghiệm gần như edit script ngay trong VS Code có gợi ý.
 
-## 8. Khắc phục sự cố
+## 9. Khắc phục sự cố
 
 | Hiện tượng | Nguyên nhân / cách xử lý |
 |---|---|
@@ -520,10 +643,19 @@ Kết hợp với `code --diff` từ watcher khi có conflict → trải nghiệ
 | Rollback báo job deleted hoặc `JOB_NOT_FOUND` | Job đã bị xoá; history vẫn xem được nhưng rollback yêu cầu job còn tồn tại và inline. Tạo lại job rồi rollback. |
 | Rollback báo `422 VALIDATION_FAILED` | Version cũ không còn hợp lệ theo validator hiện tại (ví dụ thiếu Declarative plugin). Dùng override `skipValidation` nếu là admin và đã kiểm tra script. |
 | Settings history báo ngoài phạm vi | Nhập trong khoảng: versions/job 1–500, tổng ký tự 1–64 MiB, retention 1–3650 ngày. |
+| CLI báo `config not found` | Chạy `scriptsync init --url ...` hoặc truyền `--config <path>` / đặt `SCRIPTSYNC_CONFIG`. |
+| CLI `push` trả `CONFLICT` (exit 2) | Jenkins đã đổi sau lần CLI quan sát `baseHash`. Chạy `pull`/`diff`/`merge`, xử lý rồi push lại; `--base-hash` ghi đè rõ ràng, `--no-base-hash` tắt kiểm tra. |
+| CLI `watch --once` trả `LOCKED` | Chu kỳ CLI/watcher khác đang giữ `<stateDir>/locks/<name>.lock`. Chờ hoặc tăng `lockStaleMs`; lock stale (kể cả PID local đã chết) tự hết hạn. |
+| CLI exit 2 trong CI | Đúng dự kiến khi `diff`/`diff --check` thấy khác biệt, `drift`/`drift --check` thấy drift, hoặc `push`/`import`/`merge` có conflict. Exit 1 là lỗi request/usage/validation. |
+| Device nhận `403 FORBIDDEN` với một job | Scope device không khớp job. Sửa scope trong bảng device dashboard hoặc tạo mã enrollment với pattern đúng; scope rỗng = tất cả job. |
+| User non-admin nhận `403 FORBIDDEN` | Cấp `Item.READ` (đọc/pull) hoặc `Item.CONFIGURE` (report/push/validate) trên job/folder qua Jenkins matrix/role authorization; endpoint admin-only vẫn cần `ADMINISTER`. |
+| Merge preview có conflict nhưng apply lỗi | Phải gửi đúng một resolution mỗi conflict (`--resolve local,remote,...` hoặc radio từng conflict trên dashboard); `422 VALIDATION_FAILED` trả lỗi và không apply. |
+| Có drift alert sau khi sửa job trực tiếp trên Jenkins UI | Đúng thiết kế: sửa ngoài report/push/import/rollback/merge bị gắn cờ. Review job, ack alert, và dùng `snapshot`/history để cập nhật baseline. |
+| Lệnh VS Code báo `CLI not found` | Set `scriptSync.cliScript` (hoặc `scriptSync.cliPath` tới wrapper) tương đối theo workspace folder; extension gọi `node cli/scriptsync.js`. |
 | `java`/`mvn` not found khi build | Cài JDK 17+ và Maven 3.9+, hoặc set `JAVA_HOME`/`MAVEN_HOME`; `build.ps1` chỉ tự load `%USERPROFILE%\tools\env.ps1` nếu máy bạn có file helper đó. |
 | Maven OOM khi build | paging file nhỏ + RAM ít: dùng `-DforkCount=0` khi chạy test, và `-XX:+UseSerialGC`. |
 
-## 9. Cấu trúc code (tham khảo nhanh)
+## 10. Cấu trúc code (tham khảo nhanh)
 
 - `PluginImpl` — lưu change, device và mã enrollment đang hoạt động vào `plugins/pipeline-script-sync.xml` (XStream), gom save theo từng nghiệp vụ, giới hạn dung lượng.
 - `PendingChange` / `ChangeStatus` — model + vòng đời `PENDING → APPLIED | DISMISSED | STALE`.
@@ -533,14 +665,25 @@ Kết hợp với `code --diff` từ watcher khi có conflict → trải nghiệ
 - `ScriptSyncCrumbExclusion` — miễn CSRF crumb cho `/script-sync-api/*`.
 - `DiffService` — unified + side-by-side diff (`java-diff-utils`); segment văn bản thô được Jelly escape đúng một lần.
 - `ScriptValidator` — Groovy/CPS compile + Declarative validation (reflection tới `CpsGroovyShellFactory`/`Converter.scriptToPipelineDef`), fail-closed khi thiếu `pipeline-model-definition`.
-- `ScriptVersion` — model history từng job (id, revision, script, hash, actor, timestamp, source, validationSkipped, rollbackOfVersionId, scriptChars).
-- `SyncService` — nghiệp vụ: report actor-aware, push/pushScript/dismiss, export/import, history/rollback/settings, serialize mutation, validate, audit log, hash SHA-256, history store/prune.
-- `ScriptSyncApi` — REST `UnprotectedRootAction` tại `/script-sync-api/*`; xác thực admin hoặc device, phân quyền endpoint (device chỉ `jobs/status/pull/report`), mutation chỉ POST, validate JSON/kích thước, `enroll`, `revoke`, `export`, `import`, `history`, `rollback`; map status → HTTP (`422`, `500`, ...).
-- `SyncDashboard` (ManagementLink) — trang tại `/manage/script-sync/` với enrollment, trang mã một lần, bảng/revoke device, filter, prune, diff chi tiết, push/dismiss, mục Version history + settings; trang `/manage/script-sync/history/?job=...` với diff/compare và rollback form (CSRF + confirm).
+- `ScopeMatcher` — parse/validate/match/display scope job/folder cho device và enrollment code; `SyncPermissions` — kiểm tra `Item.READ`/`Item.CONFIGURE` cho user Jenkins non-admin và scope cho device.
+- `MergeService` — 3-way diff3 theo dòng, sinh conflict block và render `local`/`remote`/`both`/`base`.
+- `DriftAlert` + periodic work — alert drift lưu bền và task định kỳ quét snapshot/drift theo interval.
+- `ScriptVersion` — model history từng job (id, revision, script, hash, actor, timestamp, source gồm `baseline`/`push`/`direct-push`/`import`/`rollback`/`merge`/`snapshot`, validationSkipped, rollbackOfVersionId, scriptChars).
+- `SyncService` — nghiệp vụ: report actor-aware (kèm metadata Git), push/pushScript/dismiss có scope, export/import, history/rollback/settings, merge preview/resolve, validate, drift check/ack/settings/snapshot, serialize mutation, validate, audit log, hash SHA-256, kiểm tra optimistic `baseHash`, history store/prune.
+- `ScriptSyncApi` — REST `UnprotectedRootAction` tại `/script-sync-api/*`; xác thực admin/item-scoped/device, phân quyền endpoint (device chỉ `jobs/status/pull/report` trong scope), mutation chỉ POST, validate JSON/kích thước, `enroll`, `revoke`, `device/scope`, `export`, `import`, `history`, `rollback`, `validate`, `merge`, `drift`; map status → HTTP (`409`, `422`, `500`, ...).
+- `SyncDashboard` (ManagementLink) — trang tại `/manage/script-sync/` với enrollment (scope), trang mã một lần, bảng device/revoke/sửa scope, filter, prune, diff chi tiết + metadata Git + resolve 3-way, push/dismiss, mục Snapshots & drift (check/snapshot/ack/settings), mục Version history + settings; trang `/manage/script-sync/history/?job=...` với diff/compare và rollback form (CSRF + confirm). Trang generated code hiển thị scope job.
 - `SyncBannerDecorator` (PageDecorator) — banner toàn trang, chỉ hiển thị cho admin.
 - `SyncActionFactory` + `SyncBadgeAction` — link "Script Sync (n)" trên từng job, chỉ đếm change actionable.
 - `watcher/setup.ps1` — wizard đăng ký thiết bị trên Windows (token DPAPI, backup config, kiểm tra kết nối).
-- `watcher/watcher.ps1` — FileSystemWatcher + máy trạng thái 2 chiều có lưu state (report/pull/conflict/dismiss), xác thực device token hoặc legacy Basic, mapping đệ quy, lần chạy đầu an toàn; version 2.1.0.
+- `watcher/watcher.ps1` — FileSystemWatcher + máy trạng thái 2 chiều có lưu state (report/pull/conflict/dismiss), xác thực device token hoặc legacy Basic, mapping đệ quy, lần chạy đầu an toàn; version 2.1.0 (vẫn tương thích 2.2.0).
 - `watcher/script-sync-cli.ps1` — helper dùng chung cho admin CLI: resolve config/tham số, Basic auth từ biến môi trường, HTTP JSON, ghi file atomic.
 - `watcher/export.ps1` / `watcher/import.ps1` — export/import job inline (manifest, safe path, conflict/backup, dry-run, createMissing, skipValidation); `watcher/tests/` chứa parse check và simulation harness.
+- `cli/scriptsync.js` + `cli/bin/*` + `cli/tests/scriptsync.test.js` — CLI Node.js đa nền tảng (helper config/token/lock/state/diff, mọi lệnh, test với mock HTTP server).
+- `vscode-extension/` — wrapper lệnh VS Code mỏng gọi CLI (`vscode.diff` preview).
 - `build.ps1` / `build.bat` — build một lệnh, xuất artifact `.hpi` có version trong `target/` và `dist/`.
+
+## 11. Trạng thái kiểm chứng 2.2.0
+
+Đã chạy tự động: full Maven test suite (144 test, 0 failure/error, 1 skip có sẵn), Node CLI mock-server suite (`node --test cli/tests/scriptsync.test.js`, 8 test), `node --check` cho CLI và VS Code extension, parse/simulation harness PowerShell của `watcher/`.
+
+Chưa chạy thật, giữ pending: Phase A Task 29, Phase B Task 17, và các mục Phase C ở mục 7.8 (Jenkins thật, browser thật, Windows PowerShell 5.1 thật, VS Code host thật, CLI thật trên từng OS).

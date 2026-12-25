@@ -4,6 +4,8 @@ Spec: `docs/superpowers/specs/2026-12-24-pipeline-script-sync-2.2.0-design.md`
 
 ## Tasks
 
+Status: all implementation tasks done in 2.2.0; manual checks on real Jenkins/browser/Windows/VS Code/CLI hosts remain pending (see `feature.md` and `docs/USAGE.md` section 7.8).
+
 1. **Scoped model + matcher**: `ScopeMatcher`, `SyncDevice.scopes`,
    `EnrollmentCode.scopes`, `SyncActor` admin/scope fields, `SyncPermissions`.
    Tests: matcher patterns, legacy device all-scope.
