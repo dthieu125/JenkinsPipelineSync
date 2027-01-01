@@ -1,4 +1,17 @@
-# Pipeline Script Sync 2.3.0 — cải thiện và kiểm thử
+# Pipeline Script Sync — kế hoạch đến 4.0.0
+
+Mục tiêu: chọn Test_App trên Jenkins, tải gói, chọn S:\pipeline và chạy sync.bat. Giữ cấu trúc thư mục Jenkins. Mỗi liên kết gồm job, thiết bị và thư mục. Một job có thể có nhiều liên kết.
+
+- [x] 3.1.0 — Pipeline Sync trên trang chính. Liệt kê job, thiết bị, thư mục, lần sync, heartbeat gộp 15s. Phân biệt Online / Unstable / Offline với Synced / Pending / Conflict / Error. Lọc và đếm riêng job, thiết bị, liên kết.
+- [ ] 3.2.0 — Pipeline Sync tại từng job, tải ZIP và setup.bat. Không nhúng token. Bảo vệ thông tin xác thực bằng DPAPI.
+- [ ] 3.3.0 — Windows client, sync.bat từng job, sync-all.bat từng cấp, status.bat, tránh chạy trùng và tự kết nối lại.
+- [ ] 3.4.0 — Jenkinsfile, config.yaml, parameters.yaml, export lần đầu và đồng bộ hai chiều. Giữ XML tùy biến và kiểm tra trước khi ghi.
+- [ ] 3.5.0 — Review mặc định, Auto Sync có quyền, Download Only, so sánh conflict và xử lý nhiều máy. Giới hạn theo quyền job, ẩn đường dẫn của người khác, ngắt liên kết.
+- [ ] 4.0.0 — Hoàn thiện trải nghiệm, kiểm thử, tài liệu và HPI.
+
+Kiểm thử thực tế: dùng hai máy cho một job, thử thay đổi đồng thời, mất mạng, đóng cửa sổ, khởi động lại Jenkins, thu hồi quyền và thử phục hồi. Không xóa job khi mất file local.
+
+## Pipeline Script Sync 2.3.0 — cải thiện và kiểm thử
 
 Review ban đầu trên 2.2.0 (`688eae7`). Các ô đã đánh dấu ghi nhận phần triển khai. Checklist cuối trang dành cho lần thử trên Jenkins dev.
 

@@ -1,0 +1,111 @@
+package io.jenkins.plugins.pipelinesync;
+
+import hudson.Extension;
+import hudson.model.Item;
+import hudson.model.RootAction;
+import hudson.security.ACL;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.List;
+import java.util.Set;
+import jenkins.model.Jenkins;
+import net.sf.json.JSONArray;
+import net.sf.json.JSONObject;
+import org.jenkinsci.plugins.workflow.job.WorkflowJob;
+
+/** Windows clients authenticate as Jenkins users. Never trust a client-supplied owner or timestamp. */
+@Extension
+public final class ConnectionDashboard implements RootAction {
+    private JSONObject links;
+    private long saved;
+
+    public String getUrlName() { return "pipeline-sync"; }
+    public String getDisplayName() { return "Pipeline Sync"; }
+    public String getIconFileName() { return ACL.isAnonymous2(Jenkins.getAuthentication2()) ? null : "symbol-refresh"; }
+
+    private Path file() {
+        return Jenkins.get().getRootDir().toPath().resolve("pipeline-sync-connections.json");
+    }
+
+    private JSONObject links() throws IOException {
+        if (links == null) links = Files.exists(file()) ? JSONObject.fromObject(Files.readString(file())) : new JSONObject();
+        return links;
+    }
+
+    private void save() throws IOException {
+        Path temp = Files.createTempFile(file().getParent(), "connections", ".tmp");
+        try {
+            Files.writeString(temp, links.toString());
+            Files.move(temp, file(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            saved = System.currentTimeMillis();
+        } finally {
+            Files.deleteIfExists(temp);
+        }
+    }
+
+    static String connection(long age) {
+        return age <= 30000 ? "Online" : age <= 90000 ? "Unstable" : "Offline";
+    }
+
+    static WorkflowJob visible(String name) {
+        WorkflowJob job = Jenkins.get().getItemByFullName(name, WorkflowJob.class);
+        return job != null && job.getFullName().equals(name) && job.hasPermission(Item.READ) ? job : null;
+    }
+
+    synchronized JSONObject heartbeat(JSONObject body) throws IOException {
+        String owner = SyncService.currentUserId();
+        String device = body.optString("device");
+        JSONArray rows = body.optJSONArray("links");
+        if (!device.matches("[a-zA-Z0-9_.-]{1,128}") || rows == null || rows.size() > 500)
+            return new JSONObject().element("status", "BAD_REQUEST");
+        long now = System.currentTimeMillis();
+        JSONObject updates = new JSONObject();
+        boolean dirty = now - saved >= 60000;
+        for (Object value : rows) {
+            if (!(value instanceof JSONObject row)) return new JSONObject().element("status", "BAD_REQUEST");
+            String name = row.optString("job");
+            String folder = row.optString("folder");
+            String state = row.optString("state");
+            if (name.isBlank() || folder.isBlank() || folder.length() > 1024 ||
+                    !Set.of("Synced","Pending","Conflict","Error","Unknown").contains(state))
+                return new JSONObject().element("status","BAD_REQUEST");
+            if (visible(name) == null) return new JSONObject().element("status","FORBIDDEN");
+            String key = SyncService.scriptHash(List.of(owner, device, name, folder).stream()
+                    .map(s -> s.length() + ":" + s).collect(java.util.stream.Collectors.joining()));
+            JSONObject prev = links().optJSONObject(key);
+            if (prev == null && links.size() + updates.size() >= 5000)
+                return new JSONObject().element("status","LIMIT_REACHED");
+            long last = prev == null ? 0 : prev.optLong("last");
+            long seen = row.optBoolean("offline") ? 0 : now;
+            dirty |= prev == null || !state.equals(prev.optString("state")) || seen == 0;
+            updates.element(key, new JSONObject().element("owner",owner).element("device",device)
+                    .element("job",name).element("folder",folder).element("state",state)
+                    .element("seen",seen).element("last",seen > 0 && state.equals("Synced") ? now : last));
+        }
+        links().putAll(updates);
+        if (dirty) save();
+        return new JSONObject().element("status","OK");
+    }
+
+    public synchronized List<JSONObject> getRows() throws IOException {
+        Jenkins.get().checkPermission(Jenkins.READ);
+        List<JSONObject> rows = new java.util.ArrayList<>();
+        if (ACL.isAnonymous2(Jenkins.getAuthentication2())) return rows;
+        boolean admin = Jenkins.get().hasPermission(Jenkins.ADMINISTER);
+        for (Object id : links().keySet()) {
+            JSONObject link = links.getJSONObject((String) id);
+            WorkflowJob job = visible(link.getString("job"));
+            if (job == null) continue;
+            boolean own = admin || SyncService.currentUserId().equals(link.getString("owner"));
+            long last = link.getLong("last");
+            rows.add(new JSONObject().element("job",job.getFullName()).element("url",job.getUrl())
+                    .element("folder",own ? link.getString("folder") : "Private")
+                    .element("device",link.getString("device")).element("state",link.getString("state"))
+                    .element("last",last == 0 ? "Never" : java.time.Instant.ofEpochMilli(last).toString())
+                    .element("connection",connection(System.currentTimeMillis()-link.getLong("seen"))));
+        }
+        return rows;
+    }
+}

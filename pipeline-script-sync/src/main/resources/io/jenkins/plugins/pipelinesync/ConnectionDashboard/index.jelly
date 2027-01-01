@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?jelly escape-by-default='true'?>
+<j:jelly xmlns:j="jelly:core" xmlns:l="/lib/layout">
+  <l:layout title="Pipeline Sync">
+    <l:main-panel>
+      <h1>Pipeline Sync</h1>
+      <p id="sync-count"></p>
+      <label>Job, device, folder or status <input id="sync-filter" type="search"/></label>
+      <button type="button" id="sync-refresh" class="jenkins-button">Refresh</button>
+      <table class="jenkins-table" id="sync-links">
+        <thead><tr><th>Job</th><th>Device</th><th>Local folder</th><th>Connection</th><th>Last reported state</th><th>Last confirmed sync (UTC)</th></tr></thead>
+        <tbody>
+          <j:forEach var="row" items="${it.rows}">
+            <tr>
+              <td><a href="${rootURL}/${row.url}">${row.job}</a></td>
+              <td>${row.device}</td><td>${row.folder}</td><td>${row.connection}</td>
+              <td>${row.state}</td><td>${row.last}</td>
+            </tr>
+          </j:forEach>
+        </tbody>
+      </table>
+      <p>To connect a folder, open a Pipeline job and select Pipeline Sync.</p>
+      <script src="${rootURL}/plugin/pipeline-script-sync/js/connections.js"></script>
+    </l:main-panel>
+  </l:layout>
+</j:jelly>

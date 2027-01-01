@@ -160,6 +160,23 @@ public class ScriptSyncApi implements UnprotectedRootAction {
         respondJson(rsp, statusCodeFor(result), result);
     }
 
+    @POST
+    public void doHeartbeat(StaplerRequest req, StaplerResponse rsp) throws IOException {
+        SyncActor actor = resolveActor(req, rsp);
+        if (actor == null) return;
+        if (actor.isDevice()) {
+            respondError(rsp, 403, "FORBIDDEN", "Use a Jenkins user token");
+            return;
+        }
+        Jenkins.get().checkPermission(Jenkins.READ);
+        try {
+            JSONObject result = hudson.ExtensionList.lookupSingleton(ConnectionDashboard.class).heartbeat(readJson(req));
+            respondJson(rsp, statusCodeFor(result), result);
+        } catch (ApiException e) {
+            respondError(rsp, e.status, e.code, "Invalid heartbeat");
+        }
+    }
+
     public void doConfigExport(StaplerRequest req, StaplerResponse rsp) throws IOException {
         SyncActor actor = resolveActor(req, rsp);
         if (actor == null || !requireAdmin(actor, rsp)) return;

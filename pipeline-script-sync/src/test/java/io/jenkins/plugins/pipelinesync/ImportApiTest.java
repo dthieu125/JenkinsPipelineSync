@@ -42,6 +42,20 @@ public class ImportApiTest {
         return wc;
     }
 
+    @Test public void windowsConnections() throws Exception {
+        r.jenkins.createProject(WorkflowJob.class, "Test_App");
+        JSONObject row = new JSONObject().element("folder","S:/pipeline/Test_App")
+                .element("job","Test_App").element("state","Synced");
+        JSONObject body = new JSONObject().element("device","pc").element("links",java.util.List.of(row));
+        assertEquals(200, post(admin(), "script-sync-api/heartbeat", body, null).getStatusCode());
+        assertEquals(200, post(admin(), "script-sync-api/heartbeat", body, null).getStatusCode());
+        assertEquals(1, new ConnectionDashboard().getRows().size());
+        String page = admin().goTo("pipeline-sync/").getElementById("sync-links").getTextContent();
+        assertTrue(page, page.contains("S:/pipeline/Test_App"));
+        assertEquals("Unstable", ConnectionDashboard.connection(30001));
+        assertEquals("Offline", ConnectionDashboard.connection(90001));
+    }
+
     private String enrollToken() {
         String code = SyncAuthService.createEnrollmentCode("admin").getString("code");
         return SyncAuthService.enroll(code, "pc-import", "127.0.0.1").getString("token");
