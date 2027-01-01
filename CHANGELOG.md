@@ -5,6 +5,10 @@ All notable changes to **Pipeline Script Sync** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 3.5.0
+
+- Support per-folder modes, VS Code conflict comparison, private paths and owner or administrator disconnect.
+
 ## 3.4.0
 
 - Split full job exports into editable YAML and inline code. Review a configuration diff and reject stale updates.

@@ -6,7 +6,7 @@ Mục tiêu: chọn Test_App trên Jenkins, tải gói, chọn S:\pipeline và c
 - [x] 3.2.0 — Pipeline Sync tại từng job, tải ZIP và setup.bat. Không nhúng token. Bảo vệ thông tin xác thực bằng DPAPI.
 - [x] 3.3.0 — Windows client, sync.bat từng job, sync-all.bat từng cấp, status.bat, tránh chạy trùng và tự kết nối lại.
 - [x] 3.4.0 — Jenkinsfile, config.yaml, parameters.yaml, export lần đầu và đồng bộ hai chiều. Giữ XML tùy biến và kiểm tra trước khi ghi.
-- [ ] 3.5.0 — Review mặc định, Auto Sync có quyền, Download Only, so sánh conflict và xử lý nhiều máy. Giới hạn theo quyền job, ẩn đường dẫn của người khác, ngắt liên kết.
+- [x] 3.5.0 — Review mặc định, Auto Sync có quyền, Download Only, so sánh conflict và xử lý nhiều máy. Giới hạn theo quyền job, ẩn đường dẫn của người khác, ngắt liên kết.
 - [ ] 4.0.0 — Hoàn thiện trải nghiệm, kiểm thử, tài liệu và HPI.
 
 Kiểm thử thực tế: dùng hai máy cho một job, thử thay đổi đồng thời, mất mạng, đóng cửa sổ, khởi động lại Jenkins, thu hồi quyền và thử phục hồi. Không xóa job khi mất file local.

@@ -65,7 +65,7 @@ public class ImportApiTest {
         r.jenkins.createProject(WorkflowJob.class, "Test_App");
         JSONObject row = new JSONObject().element("folder","S:/pipeline/Test_App")
                 .element("job","Test_App").element("state","Synced");
-        JSONObject body = new JSONObject().element("device","pc").element("links",java.util.List.of(row));
+        JSONObject body = new JSONObject().element("register",true).element("device","pc").element("links",java.util.List.of(row));
         assertEquals(200, post(admin(), "script-sync-api/heartbeat", body, null).getStatusCode());
         assertEquals(200, post(admin(), "script-sync-api/heartbeat", body, null).getStatusCode());
         assertEquals(1, new ConnectionDashboard().getRows().size());
@@ -82,6 +82,28 @@ public class ImportApiTest {
             assertEquals("Test_App", JSONObject.fromObject(new String(zip.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)).getString("job"));
             assertEquals("setup.bat", zip.getNextEntry().getName());
         }
+        body.element("check",true);
+        assertEquals(1,json(postAdmin("script-sync-api/heartbeat",body)).getJSONArray("allowed").size());
+        var dashboard = hudson.ExtensionList.lookupSingleton(ConnectionDashboard.class);
+        String id = dashboard.getRows().get(0).getString("id");
+        r.jenkins.setAuthorizationStrategy(new org.jvnet.hudson.test.MockAuthorizationStrategy()
+                .grant(jenkins.model.Jenkins.ADMINISTER).everywhere().to("admin")
+                .grant(jenkins.model.Jenkins.READ).everywhere().to("alice","bob")
+                .grant(hudson.model.Item.READ).onItems(r.jenkins.getItem("Test_App")).to("alice"));
+        var alice = r.createWebClient().withBasicApiToken("alice");
+        alice.setThrowExceptionOnFailingStatusCode(false);
+        alice.getOptions().setJavaScriptEnabled(false);
+        String shared = alice.goTo("pipeline-sync/").getWebResponse().getContentAsString();
+        assertTrue(shared.contains("Private"));
+        assertFalse(shared.contains("S:/pipeline/Test_App"));
+        var bob = r.createWebClient().withBasicApiToken("bob");
+        bob.getOptions().setJavaScriptEnabled(false);
+        assertFalse(bob.goTo("pipeline-sync/").getWebResponse().getContentAsString().contains("Test_App"));
+        var disconnect = new WebRequest(new URL(r.getURL(), "pipeline-sync/disconnect?id=" + id),HttpMethod.POST);
+        assertEquals(403, alice.getPage(disconnect).getWebResponse().getStatusCode());
+        disconnect = new WebRequest(new URL(r.getURL(), "pipeline-sync/disconnect?id=" + id),HttpMethod.POST);
+        assertEquals(200, browser.getPage(disconnect).getWebResponse().getStatusCode());
+        assertTrue(json(postAdmin("script-sync-api/heartbeat",body)).getJSONArray("allowed").isEmpty());
         assertEquals("Unstable", ConnectionDashboard.connection(30001));
         assertEquals("Offline", ConnectionDashboard.connection(90001));
     }

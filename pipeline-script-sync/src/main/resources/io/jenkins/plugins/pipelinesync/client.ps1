@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$Setup,[switch]$All,[switch]$Status,[switch]$Once,[switch]$Review,[switch]$ScriptOnly)
+param([switch]$Setup,[switch]$All,[switch]$Status,[switch]$Once,[switch]$Review,[switch]$ScriptOnly,[switch]$Settings,[switch]$Resolve)
 $ErrorActionPreference = 'Stop'
 $utf8 = New-Object Text.UTF8Encoding($false)
 function Read-Data($path) {
@@ -88,7 +88,21 @@ function Sync-Configuration($binding,$state) {
     $remote = $export.files
     $next = Get-Fingerprint $remote
     if ($next -ne $hash) {
+        if ($hash -ne $state.hash -and ($export.hash -ne $state.base -or $mode -eq 'Download')) {
+            foreach ($key in $remote.Keys) { Save-Text "$folder\.sync\remote-$key" $remote[$key] }
+            if (!$Resolve -or $remote.Count -ne $local.Count) { return 'Conflict' }
+            if (!(Confirm-Resolution $folder $local $remote)) { return 'Conflict' }
+            $state.hash = $next
+            $state.base = $export.hash
+            return 'Pending'
+        }
         if ($hash -ne $state.hash -and $export.hash -eq $state.base) {
+            $scriptOnlyEdit = $local.ContainsKey('Jenkinsfile') -and
+                $local['config.yaml'] -ceq $remote['config.yaml'] -and
+                $local['parameters.yaml'] -ceq $remote['parameters.yaml']
+            if ($scriptOnlyEdit) {
+                return Submit-Script $binding $state $local.Jenkinsfile (Get-TextHash $remote.Jenkinsfile)
+            }
             $body = @{jobFullName=$binding.job; files=$local; baseHash=$state.base}
             $preview = Invoke-Sync configImport $body
             if ($preview.status -ne 'DRY_RUN' -or !$preview.previewHash) { throw 'Preview failed' }
@@ -108,7 +122,7 @@ function Sync-Configuration($binding,$state) {
             $export = Get-Export $binding.job
             $remote = $export.files
             $next = Get-Fingerprint $remote
-        } elseif ($hash -ne $state.hash -or $state.names.Count -ne $remote.Count) {
+        } elseif ($state.names.Count -ne $remote.Count) {
             foreach ($key in $remote.Keys) { Save-Text "$folder\.sync\remote-$key" $remote[$key] }
             return 'Conflict'
         }
@@ -120,6 +134,7 @@ function Sync-Configuration($binding,$state) {
             Save-Text $path $remote[$key]
         }
     }
+    $state.reported = ''
     $state.hash = $next
     $state.base = $export.hash
     return 'Synced'
@@ -163,9 +178,11 @@ if ($Setup) {
     [void][IO.Directory]::CreateDirectory($private)
     [void][IO.Directory]::CreateDirectory($meta)
     $credential | Export-Clixml -LiteralPath "$private\$id.xml"
-    Save-Data "$private\$id.json" @{server=$server; job=$spec.job; root=$root; folder=$folder}
+    Save-Data "$private\$id.json" @{server=$server; job=$spec.job; root=$root; folder=$folder; mode='Review'}
     foreach ($key in $files.Keys) { Save-Text "$folder\$key" $files[$key] }
     Save-Data "$meta\state.json" @{id=$id; hash=$hash; reported=""; last="Synced"; full=$full; names=@($files.Keys); base=$export.hash}
+    Install-Launcher $folder 'mode.bat' '-Settings'
+    Install-Launcher $folder 'resolve.bat' '-Resolve -Once'
     if ($full) { Install-Launcher $folder 'review.bat' '-Review -Once' }
     Install-Launcher $folder 'sync.bat' ''
     $dir = [IO.DirectoryInfo]$folder
@@ -175,11 +192,36 @@ if ($Setup) {
         if ($dir.FullName.TrimEnd('\') -eq $root.TrimEnd('\')) { break }
         $dir = $dir.Parent
     }
-    $null = Invoke-Sync heartbeat @{device=$env:COMPUTERNAME; links=@(@{job=$spec.job; folder=$folder; state='Synced'; offline=$true})}
+    $null = Invoke-Sync heartbeat @{register=$true; device=$env:COMPUTERNAME; links=@(@{job=$spec.job; folder=$folder; state='Synced'; offline=$true})}
     Write-Host "Saved $folder. Start sync.bat to watch changes."
     return
 }
 
+function Submit-Script($binding,$state,$text,$original) {
+    $hash = Get-TextHash $text
+    if ($mode -eq 'Auto') {
+        $result = Invoke-Sync push @{jobFullName=$binding.job; script=$text; baseHash=$original}
+        if ($result.status -notin 'APPLIED','UNCHANGED') { throw "Push failed: $($result.status)" }
+    } elseif ($state.reported -ne $hash) {
+        $result = Invoke-Sync report @{jobFullName=$binding.job; script=$text; localPath="$($binding.folder)\Jenkinsfile"}
+        if ($result.status -notin 'UNCHANGED','REPORTED') { throw 'Report declined' }
+        $state.reported = $hash
+    }
+    return 'Pending'
+}
+function Confirm-Resolution($folder,$local,$remote) {
+    foreach ($key in $remote.Keys) {
+        if (!$local.ContainsKey($key)) { return $false }
+        if ($local[$key] -cne $remote[$key]) {
+            Write-Host "Compare $folder\$key with .sync\remote-$key"
+            if (Get-Command code -ErrorAction SilentlyContinue) {
+                code --diff "$folder\$key" "$folder\.sync\remote-$key" | Out-Host
+            }
+        }
+    }
+    if ($mode -ne 'Review') { Write-Host 'Switch to Review via mode.bat first.'; return $false }
+    return (Read-Host 'Merge into local files, then type REBASE to review your edits against this server revision') -ceq 'REBASE'
+}
 function Sync-Job($binding,$state) {
     if ($state.full) { return Sync-Configuration $binding $state }
     $folder = $binding.folder
@@ -193,16 +235,16 @@ function Sync-Job($binding,$state) {
         if ($state.hash -eq $hash) {
             if ([IO.File]::ReadAllText($file) -cne $local) { return 'Conflict' }
             Save-Text $file $remote.script
-        } elseif ($state.hash -ne $remote.scriptHash) {
-            Save-Text "$folder\.sync\remote.groovy" $remote.script
+        } elseif ($state.hash -ne $remote.scriptHash -or $mode -eq 'Download') {
+            Save-Text "$folder\.sync\remote-Jenkinsfile" $remote.script
+            if ($Resolve -and (Confirm-Resolution $folder @{Jenkinsfile=$local} @{Jenkinsfile=$remote.script})) {
+                $state.hash = $remote.scriptHash
+                $state.reported = ''
+                return 'Pending'
+            }
             return 'Conflict'
         } else {
-            if ($state.reported -ne $hash) {
-                $result = Invoke-Sync report @{jobFullName=$binding.job; script=$local; localPath=$file}
-                if ($result.status -notin 'UNCHANGED','REPORTED') { throw 'Report declined' }
-                $state.reported = $hash
-            }
-            return 'Pending'
+            return Submit-Script $binding $state $local $remote.scriptHash
         }
     }
     $state.hash = $remote.scriptHash
@@ -225,6 +267,15 @@ try {
         if ($Status) { continue }
         try { $lock = [IO.File]::Open("$folder\.sync\lock",'OpenOrCreate','ReadWrite','None') }
         catch { Write-Warning "Busy or inaccessible: $folder"; continue }
+        if ($Settings) {
+            try {
+                $choice = Read-Host 'Review (default), Auto (direct script push), or Download (read only)'
+                if ($choice -cnotin 'Review','Auto','Download') { throw 'Unknown mode' }
+                $binding.mode = $choice
+                Save-Data $entry.FullName $binding
+            } finally { $lock.Dispose() }
+            continue
+        }
         $login = Import-Clixml -LiteralPath "$private\$id.xml"
         $active += [pscustomobject]@{binding=$binding; state=$state; file=$stateFile; login=$login; lock=$lock;
             group=($binding.server + '|' + $login.UserName)}
@@ -232,8 +283,21 @@ try {
     if (!$active.Count) { return }
     do {
         foreach ($group in ($active | Group-Object group)) {
+            $server = $group.Group[0].binding.server
+            $credential = $group.Group[0].login
+            $query = foreach ($item in $group.Group) {
+                @{job=$item.binding.job; folder=$item.binding.folder; state='Unknown'}
+            }
+            try {
+                $check = Invoke-Sync heartbeat @{device=$env:COMPUTERNAME; check=$true; links=@($query)}
+            } catch { Write-Warning $_.Exception.Message; continue }
             $rows = @()
             foreach ($item in $group.Group) {
+                if ($item.binding.folder -cnotin $check.allowed) {
+                    Write-Warning "Disconnected or permission lost: $($item.binding.job)"
+                    continue
+                }
+                $mode = $item.binding.mode
                 $server = $item.binding.server
                 $credential = $item.login
                 $state = $item.state
@@ -243,7 +307,7 @@ try {
                     if ($before -cne (ConvertTo-Json $state -Compress)) { Save-Data $item.file $state }
                 } catch { $state.last = 'Error'; Write-Warning $_.Exception.Message }
                 Write-Host "$($item.binding.job)  $($state.last)"
-                $rows += @{job=$item.binding.job; folder=$item.binding.folder; state=$state.last}
+                $rows += @{job=$item.binding.job; folder=$item.binding.folder; state=$state.last; mode=$mode}
             }
             try { $null = Invoke-Sync heartbeat @{device=$env:COMPUTERNAME; links=$rows} }
             catch { Write-Warning "Heartbeat failed: $($_.Exception.Message)" }

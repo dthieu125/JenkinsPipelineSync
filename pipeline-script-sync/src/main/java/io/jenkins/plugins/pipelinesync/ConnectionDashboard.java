@@ -10,6 +10,9 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.Set;
+import org.kohsuke.stapler.QueryParameter;
+import org.kohsuke.stapler.StaplerResponse2;
+import org.kohsuke.stapler.verb.POST;
 import jenkins.model.Jenkins;
 import net.sf.json.JSONArray;
 import net.sf.json.JSONObject;
@@ -62,6 +65,7 @@ public final class ConnectionDashboard implements RootAction {
             return new JSONObject().element("status", "BAD_REQUEST");
         long now = System.currentTimeMillis();
         JSONObject updates = new JSONObject();
+        JSONArray allowed = new JSONArray();
         boolean dirty = now - saved >= 60000;
         for (Object value : rows) {
             if (!(value instanceof JSONObject row)) return new JSONObject().element("status", "BAD_REQUEST");
@@ -71,22 +75,46 @@ public final class ConnectionDashboard implements RootAction {
             if (name.isBlank() || folder.isBlank() || folder.length() > 1024 ||
                     !Set.of("Synced","Pending","Conflict","Error","Unknown").contains(state))
                 return new JSONObject().element("status","BAD_REQUEST");
+            String mode = row.optString("mode","Review");
+            if (!Set.of("Review","Auto","Download").contains(mode)) return new JSONObject().element("status","BAD_REQUEST");
+            if (body.optBoolean("check") && visible(name) == null) continue;
             if (visible(name) == null) return new JSONObject().element("status","FORBIDDEN");
             String key = SyncService.scriptHash(List.of(owner, device, name, folder).stream()
                     .map(s -> s.length() + ":" + s).collect(java.util.stream.Collectors.joining()));
             JSONObject prev = links().optJSONObject(key);
+            if (body.optBoolean("check")) {
+                if (prev != null) allowed.add(folder);
+                continue;
+            }
+            if (prev == null && !body.optBoolean("register")) continue;
             if (prev == null && links.size() + updates.size() >= 5000)
                 return new JSONObject().element("status","LIMIT_REACHED");
             long last = prev == null ? 0 : prev.optLong("last");
             long seen = row.optBoolean("offline") ? 0 : now;
             dirty |= prev == null || !state.equals(prev.optString("state")) || seen == 0;
             updates.element(key, new JSONObject().element("owner",owner).element("device",device)
-                    .element("job",name).element("folder",folder).element("state",state)
+                    .element("job",name).element("mode",mode).element("folder",folder).element("state",state)
                     .element("seen",seen).element("last",seen > 0 && state.equals("Synced") ? now : last));
         }
+        if (body.optBoolean("check")) return new JSONObject().element("status","OK").element("allowed",allowed);
         links().putAll(updates);
         if (dirty) save();
         return new JSONObject().element("status","OK");
+    }
+
+    @POST
+    public synchronized void doDisconnect(@QueryParameter String id, StaplerResponse2 rsp) throws IOException {
+        Jenkins.get().checkPermission(Jenkins.READ);
+        JSONObject row = id == null ? null : links().optJSONObject(id);
+        if (row == null || ACL.isAnonymous2(Jenkins.getAuthentication2()) ||
+                !(Jenkins.get().hasPermission(Jenkins.ADMINISTER) ||
+                  (SyncService.currentUserId().equals(row.getString("owner")) && visible(row.getString("job")) != null))) {
+            rsp.sendError(403);
+            return;
+        }
+        links.remove(id);
+        save();
+        rsp.sendRedirect(".");
     }
 
     public synchronized List<JSONObject> getRows() throws IOException {
@@ -101,6 +129,7 @@ public final class ConnectionDashboard implements RootAction {
             boolean own = admin || SyncService.currentUserId().equals(link.getString("owner"));
             long last = link.getLong("last");
             rows.add(new JSONObject().element("job",job.getFullName()).element("url",job.getUrl())
+                    .element("id",own ? id : "").element("mode",link.optString("mode","Review"))
                     .element("folder",own ? link.getString("folder") : "Private")
                     .element("device",link.getString("device")).element("state",link.getString("state"))
                     .element("last",last == 0 ? "Never" : java.time.Instant.ofEpochMilli(last).toString())

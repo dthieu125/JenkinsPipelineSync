@@ -1,20 +1,27 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <?jelly escape-by-default='true'?>
-<j:jelly xmlns:j="jelly:core" xmlns:l="/lib/layout">
+<j:jelly xmlns:j="jelly:core" xmlns:l="/lib/layout" xmlns:f="/lib/form">
   <l:layout title="Pipeline Sync">
     <l:main-panel>
       <h1>Pipeline Sync</h1>
       <p id="sync-count"></p>
       <label>Job, device, folder or status <input id="sync-filter" type="search"/></label>
       <button type="button" id="sync-refresh" class="jenkins-button">Refresh</button>
-      <table class="jenkins-table" id="sync-links">
-        <thead><tr><th>Job</th><th>Device</th><th>Local folder</th><th>Connection</th><th>Last reported state</th><th>Last confirmed sync (UTC)</th></tr></thead>
+      <table class="jenkins-table sortable" id="sync-links">
+        <thead><tr><th>Job</th><th>Device</th><th>Local folder</th><th>Connection</th><th>Last reported state</th><th>Last confirmed sync (UTC)</th><th>Mode</th><th>Action</th></tr></thead>
         <tbody>
           <j:forEach var="row" items="${it.rows}">
             <tr>
               <td><a href="${rootURL}/${row.url}">${row.job}</a></td>
               <td>${row.device}</td><td>${row.folder}</td><td>${row.connection}</td>
               <td>${row.state}</td><td>${row.last}</td>
+              <td>${row.mode}</td>
+              <td><j:if test="${row.id != ''}">
+                <f:form method="post" action="disconnect">
+                  <input type="hidden" name="id" value="${row.id}"/>
+                  <button type="submit" class="jenkins-button">Disconnect</button>
+                </f:form>
+              </j:if></td>
             </tr>
           </j:forEach>
         </tbody>

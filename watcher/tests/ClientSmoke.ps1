@@ -7,7 +7,7 @@ try {
     $env:LOCALAPPDATA=$temp
     Copy-Item -LiteralPath $source -Destination $temp
     [IO.File]::WriteAllText("$temp\job.json",'{"job":"Backend/Test_App","url":"http://localhost/jenkins/"}')
-    function Read-Host { if ($args[0] -like 'Type APPLY*') {return 'APPLY'}; $temp }
+    function Read-Host { if ($args[0] -like 'Review (*') {return $newMode}; if ($args[0] -like 'Type APPLY*') {return 'APPLY'}; $temp }
     function Get-Credential { [pscredential]::new('tester',(ConvertTo-SecureString 'dummy' -AsPlainText -Force)) }
     $remoteText="echo 'hello'"
     function Invoke-RestMethod {
@@ -25,9 +25,16 @@ try {
         if ($request.Uri -match '/pull\?') {
             return @{jobFullName='Backend/Test_App'; script=$remoteText; scriptHash=(Get-TextHash $remoteText)}
         }
+        if ($request.Uri -match '/push$') {
+            $payload=$utf8.GetString($request.Body) | ConvertFrom-Json
+            if ($payload.baseHash -ne (Get-TextHash $remoteText)) {throw 'Unsafe write'}
+            $mock.pushed=$payload.script
+            return @{status='APPLIED'}
+        }
         if ($request.Uri -match '/report$') {return @{status='REPORTED'}}
         if ($request.Uri -notmatch '/heartbeat$') { throw "Unexpected request $($request.Uri)" }
         $payload=$utf8.GetString($request.Body) | ConvertFrom-Json
+        if ($payload.check) {return @{allowed=@($payload.links.folder)}}
         [IO.File]::WriteAllText("$temp\beat",$payload.links[0].state)
     }
     & "$temp\client.ps1" -Setup -ScriptOnly
@@ -62,6 +69,15 @@ try {
     $mock.base='updated'
     & "$temp\Full\.sync\client.ps1" -Once
     if ([IO.File]::ReadAllText("$temp\Full\parameters.yaml") -ne 'REMOTE') {throw 'Config pull failed'}
+    $newMode='Download'
+    & "$temp\Full\.sync\client.ps1" -Settings
+    [IO.File]::WriteAllText("$temp\Full\Jenkinsfile","echo 'auto'")
+    & "$temp\Full\.sync\client.ps1" -Once
+    if ($mock.pushed -or [IO.File]::ReadAllText("$temp\beat") -ne 'Conflict') {throw 'Download mode failed'}
+    $newMode='Auto'
+    & "$temp\Full\.sync\client.ps1" -Settings
+    & "$temp\Full\.sync\client.ps1" -Once
+    if ($mock.pushed -ne "echo 'auto'") {throw 'Auto mode failed'}
 } finally {
     $env:LOCALAPPDATA=$previous
     if ((Split-Path $temp -Parent) -eq [IO.Path]::GetTempPath().TrimEnd('\') -and (Split-Path $temp -Leaf) -match '^[\da-f-]{36}$') {
