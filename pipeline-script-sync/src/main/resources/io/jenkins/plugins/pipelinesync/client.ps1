@@ -68,9 +68,10 @@ function Get-Fingerprint($files) {
     $parts = foreach ($key in ($files.Keys | Sort-Object)) { "$key=$(Get-TextHash $files[$key])" }
     Get-TextHash ($parts -join '|')
 }
-function Get-Export($job) {
+function Get-Export($job,$ifHash = '') {
     $name = [uri]::EscapeDataString($job)
-    $result = Invoke-Sync "configExport?folder=true&job=$name"
+    $result = Invoke-Sync "configExport?folder=true&job=$name&ifHash=$ifHash"
+    if ($ifHash -and $result.unchanged -and $result.baseHash -eq $ifHash) { return $null }
     if ($result.jobFullName -cne $job -or !$result.baseHash -or !$result.files) { throw 'Unexpected export' }
     $files = @{}
     foreach ($field in $result.files.PSObject.Properties) {
@@ -82,9 +83,14 @@ function Get-Export($job) {
 }
 function Sync-Configuration($binding,$state) {
     $folder = $binding.folder
-    $local = Get-LocalFiles $folder $state.names
+    $expected = @('config.yaml','parameters.yaml')
+    if ('Jenkinsfile' -cin $state.names) { $expected += 'Jenkinsfile' }
+    if (Compare-Object $expected @($state.names) -CaseSensitive) { throw 'Invalid file list' }
+    $local = Get-LocalFiles $folder $expected
     $hash = Get-Fingerprint $local
-    $export = Get-Export $binding.job
+    $ifHash = if ($hash -eq $state.hash) { $state.base } else { '' }
+    $export = Get-Export $binding.job $ifHash
+    if (!$export) { return 'Synced' }
     $remote = $export.files
     $next = Get-Fingerprint $remote
     if ($next -ne $hash) {
@@ -147,7 +153,9 @@ if ($Setup) {
     if (!$uri.IsAbsoluteUri -or $uri.UserInfo -or $uri.Query -or $uri.Fragment -or
         !($uri.Scheme -eq 'https' -or ($uri.Scheme -eq 'http' -and $uri.IsLoopback))) { throw 'Use HTTPS or local Jenkins' }
     Write-Host "Controller: $server    Job: $($spec.job)"
-    $root = [IO.Path]::GetFullPath((Read-Host 'Private root folder, e.g. S:\pipeline'))
+    $answer = Read-Host 'Private root folder, e.g. S:\pipeline'
+    if ($answer -notmatch '^(?:[A-Za-z]:\\|\\\\[^\\]+\\[^\\]+)') { throw 'Enter an absolute Windows path' }
+    $root = [IO.Path]::GetFullPath($answer)
     $folder = Get-JobFolder $root $spec.job
     $meta = Join-Path $folder '.sync'
     if (Test-Path -LiteralPath "$meta\state.json") { throw 'Already configured. Use sync.bat or choose a fresh root.' }
@@ -229,7 +237,12 @@ function Sync-Job($binding,$state) {
     $local = [IO.File]::ReadAllText($file)
     $hash = Get-TextHash $local
     $name = [uri]::EscapeDataString($binding.job)
-    $remote = Invoke-Sync "pull?job=$name"
+    $remote = Invoke-Sync "pull?job=$name&ifHash=$hash"
+    if ($remote.unchanged -and $remote.scriptHash -eq $hash) {
+        $state.hash = $hash
+        $state.reported = ''
+        return 'Synced'
+    }
     if ($remote.jobFullName -cne $binding.job) { throw 'Unexpected job' }
     if ($hash -ne $remote.scriptHash) {
         if ($state.hash -eq $hash) {

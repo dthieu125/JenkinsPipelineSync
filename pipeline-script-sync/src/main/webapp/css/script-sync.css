@@ -191,3 +191,14 @@
   tab-size: 2;
 }
 #config-diff { max-height: 28rem; overflow: auto; }
+
+/* Windows connections */
+#sync-count { display: flex; gap: .7rem; flex-wrap: wrap; margin: 1rem 0; }
+#sync-count span { padding: .6rem 1rem; background: var(--background, #eee); border: 1px solid var(--input-border, #999); border-radius: .6rem; }
+#sync-count strong { margin-left: .5rem; font-size: 1.2rem; }
+.pipeline-sync-scroll { overflow-x: auto; }
+#sync-links td { white-space: nowrap; }
+#sync-links td[data-state]::before { content: "●"; margin-right: .4rem; color: #87939f; }
+#sync-links td:is([data-state="Synced"], [data-state="Online"])::before { color: #159968; }
+#sync-links td:is([data-state="Conflict"], [data-state="Error"])::before { color: #d94848; }
+#sync-links td:is([data-state="Pending"], [data-state="Unstable"])::before { color: #d59018; }

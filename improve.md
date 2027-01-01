@@ -7,9 +7,17 @@ Mục tiêu: chọn Test_App trên Jenkins, tải gói, chọn S:\pipeline và c
 - [x] 3.3.0 — Windows client, sync.bat từng job, sync-all.bat từng cấp, status.bat, tránh chạy trùng và tự kết nối lại.
 - [x] 3.4.0 — Jenkinsfile, config.yaml, parameters.yaml, export lần đầu và đồng bộ hai chiều. Giữ XML tùy biến và kiểm tra trước khi ghi.
 - [x] 3.5.0 — Review mặc định, Auto Sync có quyền, Download Only, so sánh conflict và xử lý nhiều máy. Giới hạn theo quyền job, ẩn đường dẫn của người khác, ngắt liên kết.
-- [ ] 4.0.0 — Hoàn thiện trải nghiệm, kiểm thử, tài liệu và HPI.
+- [x] 4.0.0 — Hoàn thiện trải nghiệm, kiểm thử, tài liệu và HPI.
 
-Kiểm thử thực tế: dùng hai máy cho một job, thử thay đổi đồng thời, mất mạng, đóng cửa sổ, khởi động lại Jenkins, thu hồi quyền và thử phục hồi. Không xóa job khi mất file local.
+### Kết quả và giới hạn 4.0.0
+
+- [x] JenkinsRule chạy Jenkins thử nghiệm, tải ZIP và thực thi PowerShell trên Windows qua HTTP. Đã kiểm tra export, heartbeat, preview, apply tham số VERSION và từ chối bản xem trước cũ.
+- [x] Kiểm tra quyền Read, Configure và Admin, ẩn đường dẫn riêng tư, duyệt script và ngắt liên kết.
+- [x] ClientSmoke.ps1 kiểm tra cấu trúc thư mục, khóa dữ liệu đăng nhập bằng DPAPI, hai chiều, thay đổi đồng thời và các chế độ bằng HTTP mô phỏng.
+- Gói dùng API token cá nhân để xác định chủ sở hữu và kiểm tra quyền. Mỗi job thiết lập riêng. Chạy sync-all.bat để theo dõi chung. Mỗi tiến trình giữ khóa trên các thư mục nó theo dõi.
+- Dashboard chỉ thống kê liên kết từ gói Windows đã đăng ký. Watcher và CLI đời trước không gửi heartbeat. Thời gian giữa các lần gửi gồm một vòng xử lý và 15 giây chờ. Chọn Refresh để xem trạng thái mới.
+- Auto chỉ tự ghi thay đổi riêng Jenkinsfile. Cấu hình toàn job yêu cầu Admin và xác nhận qua review.bat. Khi dùng SCM, Jenkinsfile vẫn ở Git.
+- [ ] Kiểm thử thực tế: dùng hai máy cho một job, thử thay đổi đồng thời, mất mạng, đóng cửa sổ, khởi động lại Jenkins, thu hồi quyền và thử phục hồi. Không xóa job khi mất file local.
 
 ## Pipeline Script Sync 2.3.0 — cải thiện và kiểm thử
 

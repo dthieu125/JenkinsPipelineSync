@@ -42,10 +42,59 @@ public class ImportApiTest {
         return wc;
     }
 
+    @Test public void windowsPackageEndToEnd() throws Exception {
+        org.junit.Assume.assumeTrue(java.io.File.separatorChar == '\\');
+        WorkflowJob job = createJob("Test_App", "echo 'hello'", true);
+        var dir = r.createTmpDir().toPath();
+        var pkg = admin().getPage(new URL(r.getURL(), "job/Test_App/pipeline-sync/download")).getWebResponse();
+        try (var zip = new java.util.zip.ZipInputStream(pkg.getContentAsStream())) {
+            for (String filename : java.util.List.of("client.ps1", "job.json", "setup.bat")) {
+                assertEquals(filename, zip.getNextEntry().getName());
+                java.nio.file.Files.copy(zip, dir.resolve(filename));
+            }
+        }
+        String script = """
+                $ErrorActionPreference = 'Stop'
+                $env:LOCALAPPDATA = $PSScriptRoot
+                function Get-Credential {
+                    [pscredential]::new('admin', (ConvertTo-SecureString $env:SYNC_TEST_TOKEN -AsPlainText -Force))
+                }
+                function Read-Host {
+                    if ($args[0] -like 'Type APPLY*') {return 'APPLY'}
+                    return $env:LOCALAPPDATA
+                }
+                $job = Get-Content -LiteralPath ./job.json -Raw | ConvertFrom-Json
+                if (!([uri]$job.url).IsLoopback) {throw 'Expected a test server'}
+                & ./client.ps1 -Setup
+                if ([IO.File]::ReadAllText("$PSScriptRoot/Test_App/Jenkinsfile") -ne "echo 'hello'") {throw 'Missing script'}
+                & ./Test_App/.sync/client.ps1 -Once
+                $parameters = "parameters:`n  - type: string`n    name: VERSION`n    default: '2.0'`n    trim: true`n    description: Demo"
+                [IO.File]::WriteAllText("$PSScriptRoot/Test_App/parameters.yaml", $parameters)
+                & ./Test_App/.sync/client.ps1 -Once -Review
+                if (!(Test-Path ./Test_App/.sync/preview.diff)) {throw 'Missing preview'}
+                """;
+        java.nio.file.Files.writeString(dir.resolve("exercise.ps1"), script);
+        ProcessBuilder command = new ProcessBuilder("powershell.exe","-NoProfile","-NonInteractive","-File","exercise.ps1")
+                .directory(dir.toFile()).redirectErrorStream(true).redirectOutput(dir.resolve("output.log").toFile());
+        command.environment().put("SYNC_TEST_TOKEN", r.createApiToken(hudson.model.User.getById("admin",true)));
+        Process client = command.start();
+        try {
+            assertTrue(client.waitFor(90, java.util.concurrent.TimeUnit.SECONDS));
+            String log = new String(java.nio.file.Files.readAllBytes(dir.resolve("output.log")), java.nio.charset.StandardCharsets.UTF_8);
+            assertEquals(log, 0, client.exitValue());
+            assertTrue(log, job.getConfigFile().asString().contains("VERSION"));
+            assertEquals(log,"Synced",new ConnectionDashboard().getRows().get(0).getString("state"));
+        } finally {
+            client.destroyForcibly();
+        }
+    }
+
     @Test public void folderRoundTrip() throws Exception {
         createJob("Test_App", "echo 'demo'", true);
         String path = "script-sync-api/configExport?job=Test_App&folder=true";
         JSONObject result = json(admin().getPage(new URL(r.getURL(),path)).getWebResponse());
+        assertTrue(json(admin().getPage(new URL(r.getURL(),path + "&ifHash=" + result.getString("baseHash")))
+                .getWebResponse()).getBoolean("unchanged"));
         JSONObject files = result.getJSONObject("files");
         assertEquals("echo 'demo'", files.getString("Jenkinsfile"));
         assertTrue(files.getString("config.yaml").contains("configXml"));
@@ -62,7 +111,7 @@ public class ImportApiTest {
     }
 
     @Test public void windowsConnections() throws Exception {
-        r.jenkins.createProject(WorkflowJob.class, "Test_App");
+        WorkflowJob demo = createJob("Test_App", "echo 'base'", true);
         JSONObject row = new JSONObject().element("folder","S:/pipeline/Test_App")
                 .element("job","Test_App").element("state","Synced");
         JSONObject body = new JSONObject().element("register",true).element("device","pc").element("links",java.util.List.of(row));
@@ -71,6 +120,8 @@ public class ImportApiTest {
         assertEquals(1, new ConnectionDashboard().getRows().size());
         var browser = admin();
         browser.getOptions().setJavaScriptEnabled(false);
+        var live = admin().goTo("pipeline-sync/");
+        assertTrue(live.asNormalizedText().contains("Connections"));
         String page = browser.goTo("pipeline-sync/").getWebResponse().getContentAsString();
         assertTrue(page, page.contains("S:/pipeline/Test_App"));
         assertTrue(browser.goTo("job/Test_App/pipeline-sync/").getWebResponse().getContentAsString().contains("Download Sync Package"));
@@ -86,9 +137,14 @@ public class ImportApiTest {
         assertEquals(1,json(postAdmin("script-sync-api/heartbeat",body)).getJSONArray("allowed").size());
         var dashboard = hudson.ExtensionList.lookupSingleton(ConnectionDashboard.class);
         String id = dashboard.getRows().get(0).getString("id");
+        JSONObject report = json(postAdmin("script-sync-api/report",new JSONObject()
+                .element("jobFullName","Test_App").element("script","echo 'approved'")));
+        String approve = "job/Test_App/pipeline-sync/approve?id=" + report.getString("id")
+                + "&hash=" + report.getString("baseHash") + "-" + report.getString("proposedHash");
         r.jenkins.setAuthorizationStrategy(new org.jvnet.hudson.test.MockAuthorizationStrategy()
                 .grant(jenkins.model.Jenkins.ADMINISTER).everywhere().to("admin")
-                .grant(jenkins.model.Jenkins.READ).everywhere().to("alice","bob")
+                .grant(jenkins.model.Jenkins.READ).everywhere().to("alice","bob","manager")
+                .grant(hudson.model.Item.READ,hudson.model.Item.CONFIGURE).onItems(demo).to("manager")
                 .grant(hudson.model.Item.READ).onItems(r.jenkins.getItem("Test_App")).to("alice"));
         var alice = r.createWebClient().withBasicApiToken("alice");
         alice.setThrowExceptionOnFailingStatusCode(false);
@@ -99,6 +155,12 @@ public class ImportApiTest {
         var bob = r.createWebClient().withBasicApiToken("bob");
         bob.getOptions().setJavaScriptEnabled(false);
         assertFalse(bob.goTo("pipeline-sync/").getWebResponse().getContentAsString().contains("Test_App"));
+        assertEquals(403,alice.getPage(new WebRequest(new URL(r.getURL(),approve),HttpMethod.POST)).getWebResponse().getStatusCode());
+        var manager = r.createWebClient().withBasicApiToken("manager");
+        manager.getOptions().setJavaScriptEnabled(false);
+        assertTrue(manager.goTo("job/Test_App/pipeline-sync/").getWebResponse().getContentAsString().contains("Apply script"));
+        assertEquals(200,manager.getPage(new WebRequest(new URL(r.getURL(),approve),HttpMethod.POST)).getWebResponse().getStatusCode());
+        assertEquals("echo 'approved'",SyncService.currentScript(demo));
         var disconnect = new WebRequest(new URL(r.getURL(), "pipeline-sync/disconnect?id=" + id),HttpMethod.POST);
         assertEquals(403, alice.getPage(disconnect).getWebResponse().getStatusCode());
         disconnect = new WebRequest(new URL(r.getURL(), "pipeline-sync/disconnect?id=" + id),HttpMethod.POST);

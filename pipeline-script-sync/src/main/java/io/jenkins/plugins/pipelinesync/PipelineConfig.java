@@ -33,6 +33,10 @@ final class PipelineConfig {
     private PipelineConfig() {}
 
     static JSONObject exportJob(String name) {
+        return exportJob(name, false, null);
+    }
+
+    static JSONObject exportJob(String name, boolean folder, String ifHash) {
         SyncService.checkAdminPermission();
         synchronized (SyncService.MUTATION_LOCK) {
             try {
@@ -40,6 +44,13 @@ final class PipelineConfig {
                 if (job == null) return error("JOB_NOT_FOUND", "Pipeline not found");
                 checkParent(job.getFullName());
                 String xml = job.getConfigFile().asString();
+                if (folder) {
+                    String hash = SyncService.scriptHash(xml);
+                    JSONObject result = new JSONObject().element("status","OK")
+                            .element("jobFullName",job.getFullName()).element("baseHash",hash);
+                    return hash.equals(ifHash) ? result.element("unchanged",true)
+                            : result.element("files",PipelineYaml.files(job.getFullName(),xml));
+                }
                 Element root = parse(xml);
                 return new JSONObject().element("yaml", PipelineYaml.dump(job.getFullName(), xml)).element("status", "OK").element("jobFullName", job.getFullName())
                         .element("backups", ConfigHistory.list(job))
@@ -177,7 +188,7 @@ final class PipelineConfig {
             var builder = factory.newDocumentBuilder();
             builder.setErrorHandler(new DefaultHandler());
             return builder.parse(new InputSource(new StringReader(xml))).getDocumentElement();
-        } catch (Exception e) {
+        } catch (javax.xml.parsers.ParserConfigurationException | org.xml.sax.SAXException | IOException | IllegalArgumentException e) {
             throw new IllegalArgumentException("Invalid configuration XML");
         }
     }

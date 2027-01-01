@@ -1,12 +1,38 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <?jelly escape-by-default='true'?>
-<j:jelly xmlns:j="jelly:core" xmlns:l="/lib/layout">
+<j:jelly xmlns:j="jelly:core" xmlns:l="/lib/layout" xmlns:f="/lib/form">
   <l:layout title="Pipeline Sync">
     <l:main-panel>
       <h1>Pipeline Sync · ${it.name}</h1>
-      <p>Extract the ZIP on Windows. Run setup.bat, select a private root folder and enter your Jenkins user ID and API token. Check the controller URL first.</p>
+      <ol>
+        <li>Extract the ZIP on Windows and run <code>setup.bat</code>. Check the controller URL.</li>
+        <li>Choose a private root such as <code>S:\pipeline</code>. The client adds <code>\${it.name}</code> automatically.</li>
+        <li>Enter your Jenkins user ID and API token. Administrators get the full configuration. Other users get the inline script.</li>
+        <li>Run <code>sync.bat</code> in the new folder. Review mode is on by default.</li>
+      </ol>
       <a class="jenkins-button jenkins-button--primary" href="download">Download Sync Package</a>
-      <a class="jenkins-button" href="${rootURL}/pipeline-sync/">View connections</a>
+      <a class="jenkins-button" href="${rootURL}/pipeline-sync/">All connections</a>
+      <h2>Linked folders</h2>
+      <j:set var="links" value="${it.connections}"/>
+      <j:if test="${empty links}"><p>No registered folders yet.</p></j:if>
+      <j:forEach var="link" items="${links}">
+        <p><strong>${link.device}</strong> · <code>${link.folder}</code> · ${link.connection} · ${link.state} · ${link.mode} · ${link.last}</p>
+      </j:forEach>
+      <j:forEach var="review" items="${it.reviews}">
+        <h2>Script review · ${review.status}</h2>
+        <p>Submitted by ${review.reporter}</p>
+        <pre>${review.diff}</pre>
+        <j:choose>
+          <j:when test="${review.status == 'PENDING'}">
+            <f:form action="approve" method="post">
+              <input type="hidden" name="id" value="${review.id}"/>
+              <input type="hidden" name="hash" value="${review.hash}"/>
+              <button class="jenkins-button" type="submit">Apply script to this job</button>
+            </f:form>
+          </j:when>
+          <j:otherwise>Ask an administrator to review the three-way merge in Script Sync.</j:otherwise>
+        </j:choose>
+      </j:forEach>
     </l:main-panel>
   </l:layout>
 </j:jelly>

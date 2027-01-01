@@ -37,7 +37,7 @@ final class ConfigHistory {
         Path dir = Files.createDirectories(directory(job));
         String id = System.currentTimeMillis() + "-" + UUID.randomUUID() + ".xml";
         AtomicFileWriter writer = new AtomicFileWriter(dir.resolve(id), StandardCharsets.UTF_8);
-        try {
+        try (writer) {
             writer.write(xml);
             writer.commit();
         } finally {
@@ -51,7 +51,7 @@ final class ConfigHistory {
     static JSONArray list(WorkflowJob job) throws IOException {
         JSONArray result = new JSONArray();
         for (Path file : files(job)) {
-            String id = file.getFileName().toString();
+            String id = file.toFile().getName();
             result.add(new JSONObject().element("id", id).element("timestamp", Long.parseLong(id.substring(0, 13))));
         }
         return result;
@@ -60,7 +60,7 @@ final class ConfigHistory {
     static String read(WorkflowJob job, String id) throws IOException {
         if (job != null) {
             for (Path file : files(job))
-                if (file.getFileName().toString().equals(id)) return Files.readString(file);
+                if (file.toFile().getName().equals(id)) return Files.readString(file);
         }
         throw new IllegalArgumentException("Configuration backup not found");
     }

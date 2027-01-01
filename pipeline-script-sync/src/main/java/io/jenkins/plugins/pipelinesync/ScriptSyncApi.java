@@ -181,13 +181,8 @@ public class ScriptSyncApi implements UnprotectedRootAction {
         SyncActor actor = resolveActor(req, rsp);
         if (actor == null || !requireAdmin(actor, rsp)) return;
         rsp.setHeader("Cache-Control", "no-store");
-        JSONObject result = PipelineConfig.exportJob(req.getParameter("job"));
-        if ("true".equals(req.getParameter("folder")) && "OK".equals(result.optString("status"))) {
-            String name = result.getString("jobFullName");
-            result = new JSONObject().element("status","OK").element("jobFullName", name)
-                    .element("baseHash",result.getString("baseHash"))
-                    .element("files",PipelineYaml.files(name,result.getString("xml")));
-        }
+        JSONObject result = PipelineConfig.exportJob(req.getParameter("job"),
+                "true".equals(req.getParameter("folder")), req.getParameter("ifHash"));
         respondJson(rsp, statusCodeFor(result), result);
     }
 
@@ -378,7 +373,7 @@ public class ScriptSyncApi implements UnprotectedRootAction {
         return null;
     }
 
-    public class DeviceEndpoints {
+    public static class DeviceEndpoints {
         @POST
         public void doScope(StaplerRequest req, StaplerResponse rsp) throws IOException {
             handleDeviceScope(req, rsp);

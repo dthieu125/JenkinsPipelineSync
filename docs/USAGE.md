@@ -4,11 +4,13 @@ Use Pipeline Script Sync to edit a Jenkins Pipeline in your own editor, send a c
 
 ## Contents
 
+**[Windows quick start for an existing job](#windows-quick-start-for-an-existing-job-400)**
+
 [1. Concepts and permissions](#basics) · [2. Installation](#install) · [3. Practice job](#practice) · [4. Windows](#windows) · [5. CLI](#cli) · [6. Review](#review) · [7. VS Code](#editor) · [8. Git](#git-review) · [9. Validation and CI](#ci) · [10. History and drift](#history) · [11. Script migration](#scripts) · [12. Full job YAML](#config-as-code) · [13. Batch operations](#batch) · [14. API](#api) · [15. Troubleshooting](#help)
 
 ### Choose your path
 
-**First time here?** Start with [installation](#install) and [one practice job](#practice). Use either [Windows PowerShell](#windows) or the [cross-platform CLI](#cli) for your first edit. Both paths lead to [review in Jenkins](#review). You can stop there if you only need script sync.
+**Prefer a manual setup?** Start with [installation](#install) and [one practice job](#practice). Use either [Windows PowerShell](#windows) or the [cross-platform CLI](#cli) for your first edit. Both paths lead to [review in Jenkins](#review). You can stop there if you only need script sync.
 
 - **Developer** — Get a [device code](#practice), edit with [PowerShell](#windows) or the [CLI](#cli), then try [VS Code](#editor) and [Git review](#git-review).
 - **Reviewer** — [Compare proposals](#review), [validate the script](#ci) and [recover a previous version](#history).
@@ -28,6 +30,60 @@ Use Pipeline Script Sync to edit a Jenkins Pipeline in your own editor, send a c
 | Copy parameters, triggers, permissions and the Pipeline definition | [Full job configuration](#config-as-code) |
 | Back up a folder or restore multiple jobs | [Batch backup and restore](#batch) |
 | Automate a workflow or diagnose a failure | [REST API](#api) · [Troubleshooting](#help) |
+
+## Windows quick start for an existing job (4.0.0)
+
+**Start here for Test_App.** If you have already [installed the plugin](#install), you only need Windows PowerShell 5.1, an existing job and a Jenkins API token. You can skip the CLI, watcher installation and JSON configuration sections below.
+
+1. Open **Test_App → Pipeline Sync → Download Sync Package**. Extract the entire ZIP into a new, private folder on Windows. It contains the client and the server and job names. Treat it as software and use only a trusted Jenkins controller.
+2. Run **setup.bat**. Check the displayed server URL and job. Enter the **parent** directory, for example `S:\pipeline`. Choose a drive that only you can write to. A nested Jenkins job named `Backend/Test_App` becomes `S:\pipeline\Backend\Test_App`.
+3. Enter your Jenkins user ID and paste a named [API token](#ci) in the password field. Use HTTPS outside localhost. Windows DPAPI protects the API token for your Windows account under `%LOCALAPPDATA%\PipelineSync`. Do not share that directory. An administrator gets the full configuration. An account without admin access gets the inline script only and needs **Job/Configure** to submit edits.
+4. Open `S:\pipeline\Test_App` and run **sync.bat**. Leave the window open. From the Jenkins home page select **Pipeline Sync** and refresh. Look for your machine, the folder, **Online** and **Synced**.
+5. Try an edit on a test job. Change an echo message in **Jenkinsfile**, save and wait for **Pending**. A reviewer with **Job/Configure** can open **Test_App → Pipeline Sync**, inspect the proposed diff and select **Apply script to this job**. Administrators can also use **Manage Jenkins → Script Sync**. Once approved, the next successful comparison shows **Synced**. Run your safe test build to verify the result.
+
+Keep the extracted package separate from the synced folder. Setup refuses to overwrite an existing sync or matching job files. If PowerShell is blocked, follow local software policy. For a script-only setup as an admin, run `.\client.ps1 -Setup -ScriptOnly` from the extracted package in PowerShell. The ZIP contains executable scripts. Never run them from a folder others can edit.
+
+### What gets exported?
+
+| File | Purpose |
+|---|---|
+| `Jenkinsfile` | The inline Pipeline. SCM jobs keep the actual Jenkinsfile in Git. |
+| `parameters.yaml` | The build form. Preserve any third-party XML entries. |
+| `config.yaml` | The rest of the job, including triggers and the Pipeline definition. |
+| `.sync\` | Client, baseline, lock, preview and conflict files. Leave this directory alone. |
+
+An SCM job requires full configuration access. The client copies its repository settings. It does not check out source code. Generated branches and unsupported XML may block setup. Keep local copies private because exports can contain sensitive settings. Back up the job before a configuration change.
+
+### Which file should I run?
+
+| Launcher | Scope and effect |
+|---|---|
+| `sync.bat` | One job. **Ctrl+C** stops watching. |
+| `sync-all.bat` | All registered jobs under this folder for this Windows user. Use it at the root or a subfolder. Restart after adding another job. |
+| `status.bat` | Show saved local states in this folder tree. Check Jenkins for current connection status. |
+| `mode.bat` | Stop watching first. Enter exactly `Review`, `Auto` or `Download`, then restart sync. |
+| `review.bat` | Stop watching, inspect the full configuration diff and type `APPLY` to replace the job. Available for full exports. |
+| `resolve.bat` | Stop watching, choose Review mode and compare conflicting revisions. |
+
+Each launcher skips folders already locked by another watcher. A grouped run checks folders in sequence and sends status updates together. It waits 15 seconds between cycles. A slow controller can lengthen that interval. After network failures the client retries. A missing local file never requests deletion of the job.
+
+- **Review** is the default. Script-only edits go to the Jenkins review queue. For edits involving YAML, inspect `.sync\preview.diff`, then use **review.bat**. This is a local admin confirmation, separate from the script review queue. Check the controller, target, triggers and permissions before typing `APPLY`. Restart sync afterward.
+- **Auto** writes script-only changes directly with a baseline check and requires Configure permission. Changes involving YAML still require manual confirmation. Use Auto only on trusted folders.
+- **Download** updates clean files from Jenkins and preserves local edits as conflicts. It sends connection status but never submits edits.
+
+### When both sides changed
+
+Save a private copy of your work. Stop the watcher. Run **mode.bat** and select `Review`. Run **resolve.bat**. The client writes the server versions to `.sync\remote-*` and opens comparisons if the VS Code `code` command is available. Merge the desired content into the ordinary job files. Type `REBASE` to accept the displayed server revision as the comparison point. Restart sync and review the remaining changes. If the definition changed between inline and SCM, keep your backup and set up a fresh folder.
+
+### Manage connections
+
+**Home → Pipeline Sync** shows one row per job, computer, owner and folder. Filter by name, path, connection or last reported state. Counts reflect the filtered list. Device counts use computer names. Select a job to see its own linked folders. Only the owner and administrators see the full local path and the **Disconnect** button. Other users need Read access to the job.
+
+**Online** means a heartbeat arrived within 30 seconds. **Unstable** means 30–90 seconds. **Offline** means older or registered but inactive. Click **Refresh** for a new snapshot. An offline folder can show **Synced** from an earlier run.
+
+**Disconnect** removes a registration. The client skips it on the next check. An in-flight request may still complete. Local files and the API token remain. Revoke the token in Jenkins if the machine is lost or retired. To start over, stop the client, disconnect, preserve local edits and use setup in a fresh root.
+
+[Back to contents](#contents)
 
 <a id="basics"></a>
 
@@ -74,10 +130,10 @@ Use the least access needed. A device token can read script contents, so scope i
 An administrator does this once per controller. Developers who already have a working **Script Sync** installation can go to the [practice job](#practice).
 
 1. Check **Manage Jenkins → System Information** for the Jenkins and Java versions. This source build targets **Jenkins 2.479.3 or later** and **Java 17 or later**. Use a Java version supported by your Jenkins installation.
-2. Choose a build. The [README Download section](../README.md#download) tracks published releases. **Full job configuration requires 3.0.0**. Use `dist/pipeline-script-sync-3.0.0.hpi` when available, or build the matching source below. A 2.3.0 installation supports script sync but has no full-job editor.
-3. In **Manage Jenkins → Plugins**, install or update the Pipeline plugins, including **Pipeline: Job** and **Pipeline: Groovy**. For 3.0.0, ensure **SnakeYAML API** (`snakeyaml-api`) is at least `2.2-111.vc6598e30cc65`. Install **Pipeline: Declarative** for Declarative validation. Resolve any further dependencies Jenkins reports.
+2. Choose a build. The [README Download section](../README.md#download) tracks published releases. **Job packages require 4.0.0.** Full configuration is available from 3.0.0. Use `dist/pipeline-script-sync-4.0.0.hpi` when available, or build the matching source below. A 2.3.0 installation supports script sync but has no full-job editor.
+3. In **Manage Jenkins → Plugins**, install or update the Pipeline plugins, including **Pipeline: Job** and **Pipeline: Groovy**. For 3.0.0 and later, ensure **SnakeYAML API** (`snakeyaml-api`) is at least `2.2-111.vc6598e30cc65`. Install **Pipeline: Declarative** for Declarative validation. Resolve any further dependencies Jenkins reports.
 4. Open **Plugins → Advanced settings → Deploy Plugin** (called **Upload Plugin** on some versions). Choose the versioned `.hpi`, upload it and restart Jenkins if requested. The source-code ZIP and the desktop scripts are not installable plugin files.
-5. Check **Installed plugins** for **Pipeline Script Sync** and its version. Sign in as an administrator and open **Manage Jenkins → Script Sync**. You should see **Review changes** and **Device enrollment**. On 3.0.0, look for **Full job configuration · Advanced**.
+5. Check **Installed plugins** for **Pipeline Script Sync** and its version. Sign in as an administrator and open **Manage Jenkins → Script Sync**. You should see **Review changes** and **Device enrollment**. On 3.0.0 and later, look for **Full job configuration · Advanced**.
 
 Before upgrading a shared controller, back up Jenkins, keep the previous HPI and test on a development controller. An older HPI alone cannot undo job changes or restore deleted data.
 
@@ -97,7 +153,7 @@ You can also run `build.bat`. The wrapper places the versioned HPI in `dist/`. T
 mvn -B -f pipeline-script-sync/pom.xml clean package
 ```
 
-Look for `BUILD SUCCESS` and `pipeline-script-sync/target/pipeline-script-sync-3.0.0.hpi`. Maven alone does not copy the file to `dist/`. To start a disposable development Jenkins, run `mvn hpi:run` inside `pipeline-script-sync/`. Check the startup log for the URL, usually `http://localhost:8080/jenkins`. Stop it with **Ctrl+C**. Keep this instance local and separate from production.
+Look for `BUILD SUCCESS` and `pipeline-script-sync/target/pipeline-script-sync-4.0.0.hpi`. Maven alone does not copy the file to `dist/`. To start a disposable development Jenkins, run `mvn hpi:run` inside `pipeline-script-sync/`. Check the startup log for the URL, usually `http://localhost:8080/jenkins`. Stop it with **Ctrl+C**. Keep this instance local and separate from production.
 
 <a id="practice"></a>
 
@@ -143,7 +199,7 @@ Use forward slashes and match case. Separate patterns with commas or semicolons.
 
 <a id="windows"></a>
 
-## 4. Windows walkthrough with review on every edit
+## 4. Standalone Windows watcher walkthrough with review on every edit
 
 Start **Windows PowerShell 5.1** in the repository root. Keep the same terminal open for these commands. Use a new, private folder outside OneDrive and the Git checkout.
 
@@ -600,6 +656,7 @@ Use `Content-Type: application/json` for POST. Fields marked `?` are optional. C
 | GET `jobs` | Visible jobs, definition types, hashes and actionable changes | Read or scoped device |
 | GET `status?job=NAME` | One job's status and changes | Read or scoped device |
 | GET `pull?job=NAME` | Script, sandbox and hash. Add `&ifHash=HASH` for conditional reads. | Read or scoped device |
+| POST `heartbeat` | `device, links` with `job, folder, state, mode`. Use `register` at setup or `check` before polling. Maximum 500 rows per request. | Signed-in user with job Read |
 | POST `enroll` | `code, deviceName` → save the returned token immediately | One-time code |
 | POST `report` | `jobFullName, script, localPath?, note?, branch?, commitSha?, pullRequestUrl?` | Configure or scoped device |
 | POST `validate` | `script, jobFullName?` → validity and errors | Configure with job, or admin |

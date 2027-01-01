@@ -6,6 +6,7 @@ import hudson.model.Item;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
+import java.util.Objects;
 import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -13,7 +14,9 @@ import jenkins.model.Jenkins;
 import jenkins.model.TransientActionFactory;
 import net.sf.json.JSONObject;
 import org.jenkinsci.plugins.workflow.job.WorkflowJob;
+import org.kohsuke.stapler.QueryParameter;
 import org.kohsuke.stapler.StaplerResponse2;
+import org.kohsuke.stapler.verb.POST;
 
 public final class JobSyncAction implements Action {
     private final WorkflowJob job;
@@ -23,6 +26,46 @@ public final class JobSyncAction implements Action {
     public String getDisplayName() { return "Pipeline Sync"; }
     public String getIconFileName() { return "symbol-refresh"; }
     public String getName() { job.checkPermission(Item.READ); return job.getFullName(); }
+
+    public List<JSONObject> getConnections() throws IOException {
+        String name = getName();
+        return hudson.ExtensionList.lookupSingleton(ConnectionDashboard.class).getRows().stream()
+                .filter(row -> name.equals(row.getString("job"))).toList();
+    }
+
+    private static String reviewHash(PendingChange change) {
+        return change.getBaseHash() + "-" + change.getProposedHash();
+    }
+
+    public List<JSONObject> getReviews() {
+        if (!job.hasPermission(Item.CONFIGURE)) return List.of();
+        var store = PluginImpl.get();
+        if (store == null) return List.of();
+        return store.listActionableForJob(getName()).stream().map(change ->
+                new JSONObject().element("id", change.getId()).element("hash", reviewHash(change))
+                        .element("reporter", change.getReportedBy()).element("status",change.getStatus().name())
+                        .element("diff",String.join("\n", DiffService.unifiedDiff(
+                                change.getOldScript(),change.getProposedScript(),3)))).toList();
+    }
+
+    @POST
+    public void doApprove(@QueryParameter String id, @QueryParameter String hash, StaplerResponse2 rsp) throws IOException {
+        job.checkPermission(Item.CONFIGURE);
+        synchronized (SyncService.MUTATION_LOCK) {
+            PendingChange change = PluginImpl.get().get(id);
+            if (change == null || !getName().equals(change.getJobFullName())
+                    || !Objects.equals(reviewHash(change),hash)) {
+                rsp.sendError(409, "Refresh the proposal before applying");
+                return;
+            }
+            JSONObject result = SyncService.pushForActor(SyncActor.user(SyncService.currentUserId()), id, false);
+            if (!List.of("APPLIED","UNCHANGED").contains(result.optString("status"))) {
+                rsp.sendError(409, "Cannot apply this proposal. Check validation or ask an administrator to resolve a stale change.");
+                return;
+            }
+        }
+        rsp.sendRedirect(".");
+    }
 
     public void doDownload(StaplerResponse2 rsp) throws IOException {
         job.checkPermission(Item.READ);

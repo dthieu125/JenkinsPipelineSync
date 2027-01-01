@@ -63,8 +63,12 @@ public class PluginImpl extends Plugin {
     public void start() throws Exception {
         load();
         clearStaleEnrollmentCode();
-        LOGGER.info(() -> "Pipeline Script Sync loaded with " + changes.size() + " tracked change(s), "
-                + totalHistoryCount() + " history version(s) and " + devices.size() + " device(s)");
+        LOGGER.info(this::startupSummary);
+    }
+
+    private synchronized String startupSummary() {
+        return "Pipeline Script Sync loaded with " + changes.size() + " tracked change(s), "
+                + totalHistoryCount() + " history version(s) and " + devices.size() + " device(s)";
     }
 
     @Override

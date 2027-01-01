@@ -3,18 +3,32 @@
 <j:jelly xmlns:j="jelly:core" xmlns:l="/lib/layout" xmlns:f="/lib/form">
   <l:layout title="Pipeline Sync">
     <l:main-panel>
+      <link rel="stylesheet" href="${rootURL}/plugin/pipeline-script-sync/css/script-sync.css"/>
       <h1>Pipeline Sync</h1>
-      <p id="sync-count"></p>
-      <label>Job, device, folder or status <input id="sync-filter" type="search"/></label>
-      <button type="button" id="sync-refresh" class="jenkins-button">Refresh</button>
+      <p>Each row represents one job folder on one computer. An offline folder keeps its last reported state.</p>
+      <j:if test="${it.administrator}">
+        <p><a href="${rootURL}/manage/script-sync/">Review changes, history and device permissions</a></p>
+      </j:if>
+      <div id="sync-count" aria-live="polite"></div>
+      <div class="script-sync-toolbar">
+        <label>Search <input class="jenkins-input" id="sync-filter" type="search" placeholder="Job, device or folder"/></label>
+        <label>Connection <select class="jenkins-select" id="sync-connection">
+          <option value="">All</option><option>Online</option><option>Unstable</option><option>Offline</option>
+        </select></label>
+        <label>State <select class="jenkins-select" id="sync-state">
+          <option value="">All</option><option>Synced</option><option>Pending</option><option>Conflict</option><option>Error</option><option>Unknown</option>
+        </select></label>
+        <button type="button" id="sync-refresh" class="jenkins-button">Refresh</button>
+      </div>
+      <div class="pipeline-sync-scroll">
       <table class="jenkins-table sortable" id="sync-links">
         <thead><tr><th>Job</th><th>Device</th><th>Local folder</th><th>Connection</th><th>Last reported state</th><th>Last confirmed sync (UTC)</th><th>Mode</th><th>Action</th></tr></thead>
         <tbody>
           <j:forEach var="row" items="${it.rows}">
             <tr>
-              <td><a href="${rootURL}/${row.url}">${row.job}</a></td>
-              <td>${row.device}</td><td>${row.folder}</td><td>${row.connection}</td>
-              <td>${row.state}</td><td>${row.last}</td>
+              <td><a href="${rootURL}/${row.url}pipeline-sync/">${row.job}</a></td>
+              <td>${row.device}</td><td><code>${row.folder}</code></td><td data-state="${row.connection}">${row.connection}</td>
+              <td data-state="${row.state}">${row.state}</td><td>${row.last}</td>
               <td>${row.mode}</td>
               <td><j:if test="${row.id != ''}">
                 <f:form method="post" action="disconnect">
@@ -26,6 +40,8 @@
           </j:forEach>
         </tbody>
       </table>
+      </div>
+      <p id="sync-empty" hidden="hidden">No matching folders. Start setup.bat or clear the filters.</p>
       <p>To connect a folder, open a Pipeline job and select Pipeline Sync.</p>
       <script src="${rootURL}/plugin/pipeline-script-sync/js/connections.js"></script>
     </l:main-panel>

@@ -11,6 +11,16 @@ Requires **Jenkins 2.479.3+** and **Java 17+**. Upload the HPI under **Manage Je
 
 **Previous versions** · [2.2.0 (.hpi)](https://raw.githubusercontent.com/dthieu125/JenkinsPipelineSync/v2.3.0/dist/pipeline-script-sync-2.2.0.hpi) · [2.1.0 (.hpi)](https://raw.githubusercontent.com/dthieu125/JenkinsPipelineSync/v2.3.0/dist/pipeline-script-sync-2.1.0.hpi) · [2.0.0 (.hpi)](https://raw.githubusercontent.com/dthieu125/JenkinsPipelineSync/v2.3.0/dist/pipeline-script-sync-2.0.0.hpi) · [1.0.0 (.hpi)](https://raw.githubusercontent.com/dthieu125/JenkinsPipelineSync/v2.3.0/dist/pipeline-script-sync-1.0.0.hpi)
 
+## Windows quick start for 4.0.0
+
+The download above tracks published releases. To test this source version, build the HPI first.
+
+1. Open **Job → Pipeline Sync → Download Sync Package** and extract the ZIP.
+2. Run **setup.bat**, enter a private parent folder such as `S:\pipeline` and sign in with your Jenkins user ID and API token.
+3. Run **sync.bat** inside the job folder, or **sync-all.bat** at the root. Open **Home → Pipeline Sync** to see connections.
+
+Read the [Windows quick start](docs/USAGE.md#windows-quick-start-for-an-existing-job-400) before enabling automatic script writes. Full configuration sync requires administrator access and explicit confirmation.
+
 ## Overview
 
 Sync Jenkins Pipeline scripts between **Jenkins** and **local files**:
@@ -23,7 +33,7 @@ Sync Jenkins Pipeline scripts between **Jenkins** and **local files**:
 
 ### Full job configuration in 3.0.0
 
-The [3.0.0 build](dist/pipeline-script-sync-3.0.0.hpi) adds **Manage Jenkins → Script Sync → Full job configuration · Advanced** for administrators. The Download section above tracks published releases. Existing script-only workflows need no configuration changes.
+The [3.0.0 build](dist/pipeline-script-sync-4.0.0.hpi) adds **Manage Jenkins → Script Sync → Full job configuration · Advanced** for administrators. The Download section above tracks published releases. Existing script-only workflows need no configuration changes.
 
 1. Load an inline or SCM Pipeline and download one YAML file. Review the file for secrets before committing it to Git.
 2. On the destination controller, install the required plugins, create the folder and provision credentials. Open the YAML, enter the target job name and select **Preview changes**.
@@ -54,7 +64,7 @@ For batch backup, restore, parameter editing and credential ID mapping, see [the
 ## How it works
 
 ```text
-                         JENKINS CONTROLLER (plugin 3.0.0)
+                         JENKINS CONTROLLER (plugin 4.0.0)
   +----------------------------------------------------------------------------------+
   |  REST API  /script-sync-api/*                                                    |
   |    Admin (session or Basic user:API_TOKEN, Jenkins.ADMINISTER):                  |
@@ -143,7 +153,7 @@ For batch backup, restore, parameter editing and credential ID mapping, see [the
 ```
 pipeline-script-sync/            # Jenkins plugin source (Java 17, Jenkins >= 2.479.3)
 dist/
-  pipeline-script-sync-3.0.0.hpi # Full configuration support
+  pipeline-script-sync-4.0.0.hpi # Full configuration support
   pipeline-script-sync-2.3.0.hpi # Script synchronization
   pipeline-script-sync-2.1.0.hpi # Prebuilt 2.1.0 plugin artifact
   pipeline-script-sync-2.0.0.hpi # Prebuilt 2.0.0 plugin artifact
@@ -184,7 +194,7 @@ README.md                        # This guide (English)
 3. For an older installation, choose a [previous version](#download).
 4. Requirements:
    - Jenkins **≥ 2.479.3**
-   - Version 3.0.0 also requires `snakeyaml-api` 2.2-111.vc6598e30cc65 or later. The plugin depends on `workflow-job`, `workflow-cps`, and their Jenkins plugin dependencies. Jenkins normally resolves/installs them automatically from the Update Center when needed.
+   - Version 3.0.0 and later also requires `snakeyaml-api` 2.2-111.vc6598e30cc65 or later. The plugin depends on `workflow-job`, `workflow-cps`, and their Jenkins plugin dependencies. Jenkins normally resolves/installs them automatically from the Update Center when needed.
 
 ### Option B — Build from source
 
@@ -215,8 +225,8 @@ mvn -B clean package
 
 The build produces versioned artifacts:
 
-- `pipeline-script-sync/target/pipeline-script-sync-3.0.0.hpi` — upload this to Jenkins
-- `dist/pipeline-script-sync-3.0.0.hpi` — copied automatically by `build.ps1` / `build.bat`
+- `pipeline-script-sync/target/pipeline-script-sync-4.0.0.hpi` — upload this to Jenkins
+- `dist/pipeline-script-sync-4.0.0.hpi` — copied automatically by `build.ps1` / `build.bat`
 - `dist/pipeline-script-sync-1.0.0.hpi`, `dist/pipeline-script-sync-2.0.0.hpi`, and `dist/pipeline-script-sync-2.1.0.hpi` are kept unchanged; the build never deletes older artifacts in `dist/`.
 
 > The version comes from `pipeline-script-sync/pom.xml` (`<changelist>`). `build.ps1` / `build.bat` accepts `-SkipTests`, `-NoClean`, and `-NoDist`. Pass `-NoDist` if you do not want the build to update the file in `dist/`.

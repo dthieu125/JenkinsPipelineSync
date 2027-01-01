@@ -28,6 +28,8 @@ public final class ConnectionDashboard implements RootAction {
     public String getDisplayName() { return "Pipeline Sync"; }
     public String getIconFileName() { return ACL.isAnonymous2(Jenkins.getAuthentication2()) ? null : "symbol-refresh"; }
 
+    public boolean isAdministrator() { return Jenkins.get().hasPermission(Jenkins.ADMINISTER); }
+
     private Path file() {
         return Jenkins.get().getRootDir().toPath().resolve("pipeline-sync-connections.json");
     }
@@ -38,7 +40,7 @@ public final class ConnectionDashboard implements RootAction {
     }
 
     private void save() throws IOException {
-        Path temp = Files.createTempFile(file().getParent(), "connections", ".tmp");
+        Path temp = Files.createTempFile(Jenkins.get().getRootDir().toPath(), "connections", ".tmp");
         try {
             Files.writeString(temp, links.toString());
             Files.move(temp, file(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
@@ -77,8 +79,10 @@ public final class ConnectionDashboard implements RootAction {
                 return new JSONObject().element("status","BAD_REQUEST");
             String mode = row.optString("mode","Review");
             if (!Set.of("Review","Auto","Download").contains(mode)) return new JSONObject().element("status","BAD_REQUEST");
-            if (body.optBoolean("check") && visible(name) == null) continue;
-            if (visible(name) == null) return new JSONObject().element("status","FORBIDDEN");
+            if (visible(name) == null) {
+                if (body.optBoolean("check")) continue;
+                return new JSONObject().element("status","FORBIDDEN");
+            }
             String key = SyncService.scriptHash(List.of(owner, device, name, folder).stream()
                     .map(s -> s.length() + ":" + s).collect(java.util.stream.Collectors.joining()));
             JSONObject prev = links().optJSONObject(key);
@@ -91,10 +95,10 @@ public final class ConnectionDashboard implements RootAction {
                 return new JSONObject().element("status","LIMIT_REACHED");
             long last = prev == null ? 0 : prev.optLong("last");
             long seen = row.optBoolean("offline") ? 0 : now;
-            dirty |= prev == null || !state.equals(prev.optString("state")) || seen == 0;
+            dirty |= prev == null || !mode.equals(prev.optString("mode")) || !state.equals(prev.optString("state")) || seen == 0;
             updates.element(key, new JSONObject().element("owner",owner).element("device",device)
                     .element("job",name).element("mode",mode).element("folder",folder).element("state",state)
-                    .element("seen",seen).element("last",seen > 0 && state.equals("Synced") ? now : last));
+                    .element("seen",seen).element("last",(seen > 0 || body.optBoolean("register")) && state.equals("Synced") ? now : last));
         }
         if (body.optBoolean("check")) return new JSONObject().element("status","OK").element("allowed",allowed);
         links().putAll(updates);
