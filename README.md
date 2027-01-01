@@ -1,5 +1,15 @@
 # Jenkins Pipeline Script Sync
 
+## Download
+
+**[⬇ Download Pipeline Script Sync 2.3.0 (.hpi)](https://github.com/dthieu125/JenkinsPipelineSync/releases/download/v2.3.0/pipeline-script-sync-2.3.0.hpi)** · [Release notes & SHA-256](https://github.com/dthieu125/JenkinsPipelineSync/releases/tag/v2.3.0) · [All releases](https://github.com/dthieu125/JenkinsPipelineSync/releases)
+
+Requires **Jenkins 2.479.3+** and **Java 17+**. Upload the HPI under **Manage Jenkins → Plugins → Advanced settings → Upload Plugin**. [Installation guide](#1-install-the-plugin-on-jenkins)
+
+**Previous versions** · [2.2.0 (.hpi)](https://raw.githubusercontent.com/dthieu125/JenkinsPipelineSync/v2.3.0/dist/pipeline-script-sync-2.2.0.hpi) · [2.1.0 (.hpi)](https://raw.githubusercontent.com/dthieu125/JenkinsPipelineSync/v2.3.0/dist/pipeline-script-sync-2.1.0.hpi) · [2.0.0 (.hpi)](https://raw.githubusercontent.com/dthieu125/JenkinsPipelineSync/v2.3.0/dist/pipeline-script-sync-2.0.0.hpi) · [1.0.0 (.hpi)](https://raw.githubusercontent.com/dthieu125/JenkinsPipelineSync/v2.3.0/dist/pipeline-script-sync-1.0.0.hpi)
+
+## Overview
+
 Sync Jenkins Pipeline scripts between **Jenkins** and **local files**:
 
 - **Local watcher** (pure PowerShell, no extra installs) watches a folder of `.groovy` pipeline scripts with `FileSystemWatcher`.
@@ -7,8 +17,6 @@ Sync Jenkins Pipeline scripts between **Jenkins** and **local files**:
 - Jenkins admins see an **admin-only banner** on every page and a **Manage Jenkins → Script Sync** dashboard with side-by-side diffs and **Push / Dismiss** actions. A **Script Sync** badge also appears on jobs that have actionable changes.
 - Edit a script on Jenkins → the watcher **pulls** the change into the local file automatically.
 - If both sides changed → **conflict**: the watcher opens a VS Code diff (`code --diff`) for manual resolution (once per conflicting revision pair).
-
-A prebuilt, versioned plugin is included at [`dist/pipeline-script-sync-2.3.0.hpi`](dist/pipeline-script-sync-2.3.0.hpi) — install it directly without building. [`dist/pipeline-script-sync-2.0.0.hpi`](dist/pipeline-script-sync-2.0.0.hpi), [`dist/pipeline-script-sync-2.1.0.hpi`](dist/pipeline-script-sync-2.1.0.hpi) and [`dist/pipeline-script-sync-1.0.0.hpi`](dist/pipeline-script-sync-1.0.0.hpi) remain in the repository for older installations. See [`CHANGELOG.md`](CHANGELOG.md) for release notes.
 
 **New in 2.3.0**
 
@@ -157,9 +165,9 @@ README.md                        # This guide (English)
 
 ### Option A — Install the prebuilt artifact (no build required)
 
-1. Download [`dist/pipeline-script-sync-2.3.0.hpi`](dist/pipeline-script-sync-2.3.0.hpi).
+1. Download [pipeline-script-sync-2.3.0.hpi](https://github.com/dthieu125/JenkinsPipelineSync/releases/download/v2.3.0/pipeline-script-sync-2.3.0.hpi).
 2. In Jenkins: **Manage Jenkins → Plugins → Advanced settings → Deploy Plugin** (or **Upload Plugin**), choose `pipeline-script-sync-2.3.0.hpi`, and restart Jenkins if asked.
-3. Older installations can still install `dist/pipeline-script-sync-2.1.0.hpi`, `dist/pipeline-script-sync-2.0.0.hpi` or `dist/pipeline-script-sync-1.0.0.hpi`; 2.3.0 keeps existing endpoints and plugin XML compatible.
+3. For an older installation, choose a [previous version](#download).
 4. Requirements:
    - Jenkins **≥ 2.479.3**
    - The plugin depends on `workflow-job`, `workflow-cps`, and their Jenkins plugin dependencies. Jenkins normally resolves/installs them automatically from the Update Center when needed.
