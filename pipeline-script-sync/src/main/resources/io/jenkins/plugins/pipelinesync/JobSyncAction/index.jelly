@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?jelly escape-by-default='true'?>
+<j:jelly xmlns:j="jelly:core" xmlns:l="/lib/layout">
+  <l:layout title="Pipeline Sync">
+    <l:main-panel>
+      <h1>Pipeline Sync · ${it.name}</h1>
+      <p>Extract the ZIP on Windows. Run setup.bat, select a private root folder and enter your Jenkins user ID and API token. Check the controller URL first.</p>
+      <a class="jenkins-button jenkins-button--primary" href="download">Download Sync Package</a>
+      <a class="jenkins-button" href="${rootURL}/pipeline-sync/">View connections</a>
+    </l:main-panel>
+  </l:layout>
+</j:jelly>

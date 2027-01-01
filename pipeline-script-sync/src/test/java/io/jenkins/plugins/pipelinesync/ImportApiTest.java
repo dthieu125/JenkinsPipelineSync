@@ -50,8 +50,19 @@ public class ImportApiTest {
         assertEquals(200, post(admin(), "script-sync-api/heartbeat", body, null).getStatusCode());
         assertEquals(200, post(admin(), "script-sync-api/heartbeat", body, null).getStatusCode());
         assertEquals(1, new ConnectionDashboard().getRows().size());
-        String page = admin().goTo("pipeline-sync/").getElementById("sync-links").getTextContent();
+        var browser = admin();
+        browser.getOptions().setJavaScriptEnabled(false);
+        String page = browser.goTo("pipeline-sync/").getWebResponse().getContentAsString();
         assertTrue(page, page.contains("S:/pipeline/Test_App"));
+        assertTrue(browser.goTo("job/Test_App/pipeline-sync/").getWebResponse().getContentAsString().contains("Download Sync Package"));
+        WebResponse pkg = browser.getPage(new URL(r.getURL(), "job/Test_App/pipeline-sync/download")).getWebResponse();
+        try (var zip = new java.util.zip.ZipInputStream(pkg.getContentAsStream())) {
+            assertEquals("client.ps1", zip.getNextEntry().getName());
+            assertTrue(zip.readAllBytes().length > 100);
+            assertEquals("job.json", zip.getNextEntry().getName());
+            assertEquals("Test_App", JSONObject.fromObject(new String(zip.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)).getString("job"));
+            assertEquals("setup.bat", zip.getNextEntry().getName());
+        }
         assertEquals("Unstable", ConnectionDashboard.connection(30001));
         assertEquals("Offline", ConnectionDashboard.connection(90001));
     }
