@@ -14,8 +14,75 @@
           <strong>${it.result}</strong> ${it.resultMessage}
         </div>
       </j:if>
+      <j:set var="tracked" value="${it.changes}" />
+      <j:set var="visibleChanges" value="${it.filterChanges(tracked)}" />
+      <h2>Review changes</h2>
+      <a href="#enrollment">Device enrollment</a>
+      <form method="get" action="" class="script-sync-toolbar">
+        <input type="hidden" name="status" value="${it.filter}" />
+        <label for="jobFilter">Job or folder</label>
+        <input type="search" id="jobFilter" name="job" value="${it.jobFilter}" />
+        <button type="submit" class="jenkins-button">Search</button>
+        <a href="?status=${it.filter}">Clear search</a>
+      </form>
+      <p>
+        <strong>${it.actionableCount}</strong> actionable change(s),
+        ${it.totalCount} tracked in total.
+      </p>
+      <div class="script-sync-toolbar">
+        <span>Filter:</span>
+        <a class="jenkins-button ${it.filter == 'ALL' ? 'jenkins-button--primary' : ''}" href="?status=ALL${it.jobQuery}">All</a>
+        <a class="jenkins-button ${it.filter == 'PENDING' ? 'jenkins-button--primary' : ''}" href="?status=PENDING${it.jobQuery}">Pending (${it.countStatus(tracked, 'PENDING')})</a>
+        <a class="jenkins-button ${it.filter == 'STALE' ? 'jenkins-button--primary' : ''}" href="?status=STALE${it.jobQuery}">Stale (${it.countStatus(tracked, 'STALE')})</a>
+        <a class="jenkins-button ${it.filter == 'APPLIED' ? 'jenkins-button--primary' : ''}" href="?status=APPLIED${it.jobQuery}">Applied</a>
+        <a class="jenkins-button ${it.filter == 'DISMISSED' ? 'jenkins-button--primary' : ''}" href="?status=DISMISSED${it.jobQuery}">Dismissed</a>
+        <f:form method="post" action="prune" name="prune" class="script-sync-inline-form">
+          <input type="hidden" name="${h.getCrumbRequestField()}" value="${h.getCrumb(request)}" />
+          <button type="submit" class="jenkins-button">Prune expired</button>
+        </f:form>
+      </div>
+
+      <j:choose>
+        <j:when test="${empty(visibleChanges)}">
+          <p><em>No changes match these filters.</em></p>
+        </j:when>
+        <j:otherwise>
+          <table class="jenkins-table script-sync-table" width="100%">
+            <thead>
+              <tr>
+                <th>Job</th><th>Status</th><th>Reported</th><th>By</th><th>Local file</th><th>Review</th><th></th>
+              </tr>
+            </thead>
+            <tbody>
+              <j:forEach var="c" items="${visibleChanges}">
+                <tr>
+                  <td><a href="${rootURL}/${it.getJobUrl(c)}">${c.jobFullName}</a></td>
+                  <td><span class="script-sync-status script-sync-status-${c.status.name().toLowerCase()}">${c.status}</span></td>
+                  <td>${it.formatTime(c.reportedAt)}</td>
+                  <td>${c.reportedBy}</td>
+                  <td><code>${c.localPath}</code></td>
+                  <td>
+                    <j:if test="${c.hasReviewMetadata()}">
+                      <j:if test="${c.branch != null and c.branch != ''}"><code>${c.branch}</code></j:if>
+                      <j:if test="${c.commitSha != null and c.commitSha != ''}">
+                        <br/><code title="${c.commitSha}">${c.shortCommit}</code>
+                      </j:if>
+                      <j:if test="${c.pullRequestUrl != null and c.pullRequestUrl != ''}">
+                        <br/><a href="${c.pullRequestUrl}" rel="noopener noreferrer" target="_blank">Pull request</a>
+                      </j:if>
+                    </j:if>
+                  </td>
+                  <td>
+                    <a class="jenkins-button" href="${rootURL}/manage/script-sync/change/${c.id}/?status=${it.filter}${it.jobQuery}">View diff</a>
+                  </td>
+                </tr>
+              </j:forEach>
+            </tbody>
+          </table>
+        </j:otherwise>
+      </j:choose>
       <section class="script-sync-setup">
-        <h2>Device enrollment</h2>
+        <h2 id="enrollment">Device enrollment</h2>
         <p>
           A device token grants read access to pipeline scripts and permission to
           report pending changes, but not push or dismiss. Generate a one-time
@@ -43,8 +110,9 @@
           in a DPAPI-protected file readable only by the current Windows user.
           Up to ${it.deviceLimit} devices are kept; revoking a device takes effect immediately.
         </p>
+        <j:set var="devices" value="${it.devices}" />
         <j:choose>
-          <j:when test="${empty(it.devices)}">
+          <j:when test="${empty(devices)}">
             <p><em>No devices enrolled yet.</em></p>
           </j:when>
           <j:otherwise>
@@ -56,7 +124,7 @@
                 </tr>
               </thead>
               <tbody>
-                <j:forEach var="d" items="${it.devices}">
+                <j:forEach var="d" items="${devices}">
                   <tr>
                     <td><strong>${it.displayName(d)}</strong></td>
                     <td><code title="${d.id}">${d.shortId}</code></td>
@@ -130,8 +198,9 @@
           <span class="script-sync-muted">(${it.historyMinRetentionDays}-${it.historyMaxRetentionDays}, default 90)</span>
           <button type="submit" class="jenkins-button jenkins-button--primary">Save history settings</button>
         </form>
+        <j:set var="historyJobs" value="${it.historyJobs}" />
         <j:choose>
-          <j:when test="${empty(it.historyJobs)}">
+          <j:when test="${empty(historyJobs)}">
             <p><em>No version history yet. History is recorded when a job is first reported or applied.</em></p>
           </j:when>
           <j:otherwise>
@@ -141,7 +210,7 @@
                     <th>Latest actor</th><th>Latest timestamp</th><th>Action</th></tr>
               </thead>
               <tbody>
-                <j:forEach var="row" items="${it.historyJobs}">
+                <j:forEach var="row" items="${historyJobs}">
                   <tr>
                     <td>
                       <j:choose>
@@ -189,8 +258,9 @@
           <span class="script-sync-muted">(${it.driftMinIntervalMinutes}-${it.driftMaxIntervalMinutes}, default 15)</span>
           <button type="submit" class="jenkins-button jenkins-button--primary">Save interval</button>
         </form>
+        <j:set var="driftAlerts" value="${it.driftAlerts}" />
         <j:choose>
-          <j:when test="${empty(it.driftAlerts)}">
+          <j:when test="${empty(driftAlerts)}">
             <p><em>No drift alerts recorded.</em></p>
           </j:when>
           <j:otherwise>
@@ -200,7 +270,7 @@
                     <th>Status</th><th>Action</th></tr>
               </thead>
               <tbody>
-                <j:forEach var="a" items="${it.driftAlerts}">
+                <j:forEach var="a" items="${driftAlerts}">
                   <tr>
                     <td><a href="${rootURL}/${it.getAlertJobUrl(a)}">${a.jobFullName}</a></td>
                     <td><code title="${a.expectedHash}">${it.shortHash(a.expectedHash)}</code></td>
@@ -233,62 +303,6 @@
           </j:otherwise>
         </j:choose>
       </section>
-      <p>
-        <strong>${it.actionableCount}</strong> actionable change(s),
-        ${it.totalCount} tracked in total.
-      </p>
-      <div class="script-sync-toolbar">
-        <span>Filter:</span>
-        <a class="jenkins-button ${it.filter == 'ALL' ? 'jenkins-button--primary' : ''}" href="?status=ALL">All</a>
-        <a class="jenkins-button ${it.filter == 'PENDING' ? 'jenkins-button--primary' : ''}" href="?status=PENDING">Pending</a>
-        <a class="jenkins-button ${it.filter == 'STALE' ? 'jenkins-button--primary' : ''}" href="?status=STALE">Stale</a>
-        <a class="jenkins-button ${it.filter == 'APPLIED' ? 'jenkins-button--primary' : ''}" href="?status=APPLIED">Applied</a>
-        <a class="jenkins-button ${it.filter == 'DISMISSED' ? 'jenkins-button--primary' : ''}" href="?status=DISMISSED">Dismissed</a>
-        <f:form method="post" action="prune" name="prune" class="script-sync-inline-form">
-          <input type="hidden" name="${h.getCrumbRequestField()}" value="${h.getCrumb(request)}" />
-          <button type="submit" class="jenkins-button">Prune expired</button>
-        </f:form>
-      </div>
-
-      <j:choose>
-        <j:when test="${empty(it.changes)}">
-          <p><em>No tracked changes. Edit a pipeline script locally with the watcher running to populate this list.</em></p>
-        </j:when>
-        <j:otherwise>
-          <table class="jenkins-table script-sync-table" width="100%">
-            <thead>
-              <tr>
-                <th>Job</th><th>Status</th><th>Reported</th><th>By</th><th>Local file</th><th>Review</th><th></th>
-              </tr>
-            </thead>
-            <tbody>
-              <j:forEach var="c" items="${it.changes}">
-                <tr>
-                  <td><a href="${rootURL}/${it.jobUrl(c)}">${c.jobFullName}</a></td>
-                  <td><span class="script-sync-status script-sync-status-${c.status.name().toLowerCase()}">${c.status}</span></td>
-                  <td>${it.formatTime(c.reportedAt)}</td>
-                  <td>${c.reportedBy}</td>
-                  <td><code>${c.localPath}</code></td>
-                  <td>
-                    <j:if test="${c.hasReviewMetadata()}">
-                      <j:if test="${c.branch != null and c.branch != ''}"><code>${c.branch}</code></j:if>
-                      <j:if test="${c.commitSha != null and c.commitSha != ''}">
-                        <br/><code title="${c.commitSha}">${c.shortCommit}</code>
-                      </j:if>
-                      <j:if test="${c.pullRequestUrl != null and c.pullRequestUrl != ''}">
-                        <br/><a href="${c.pullRequestUrl}" rel="noopener noreferrer" target="_blank">Pull request</a>
-                      </j:if>
-                    </j:if>
-                  </td>
-                  <td>
-                    <a class="jenkins-button" href="${rootURL}/manage/script-sync/change/${c.id}/">View diff</a>
-                  </td>
-                </tr>
-              </j:forEach>
-            </tbody>
-          </table>
-        </j:otherwise>
-      </j:choose>
     </l:main-panel>
   </l:layout>
 </j:jelly>

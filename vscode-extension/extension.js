@@ -7,6 +7,7 @@ const os = require('os');
 const { spawn } = require('child_process');
 
 let output;
+let previewDir;
 
 function workspaceFolder() {
     const folders = vscode.workspace.workspaceFolders;
@@ -40,7 +41,7 @@ function readConfig() {
 function configuredJobs() {
     const config = readConfig();
     const jobs = config.jobs || {};
-    const cwd = workspaceFolder();
+    const cwd = path.dirname(configPath());
     return Object.keys(jobs).map((localPath) => ({
         localPath: path.isAbsolute(localPath) ? localPath : path.resolve(cwd, localPath),
         relativePath: localPath,
@@ -118,9 +119,8 @@ async function pickJob() {
     }
     const activeFile = vscode.window.activeTextEditor
         ? vscode.window.activeTextEditor.document.uri.fsPath : null;
-    if (activeFile && jobs.length === 1 && jobs[0].localPath === activeFile) {
-        return jobs[0].jobFullName;
-    }
+    const active = activeFile ? jobs.findIndex(entry => path.relative(entry.localPath, activeFile) === '') : -1;
+    if (active > 0) jobs.unshift(jobs.splice(active, 1)[0]);
     if (jobs.length === 1) {
         return jobs[0].jobFullName;
     }
@@ -136,12 +136,16 @@ async function pickJob() {
     return picked ? picked.jobFullName : null;
 }
 
-async function ensureJob() {
-    const job = await pickJob();
-    if (!job) {
-        throw new Error('No job selected.');
-    }
-    return job;
+async function withJob(fn) {
+    await withErrors(async () => {
+        const job = await pickJob();
+        if (job) await fn(job);
+    });
+}
+
+async function offerPreview(job, message) {
+    const choice = await vscode.window.showWarningMessage('Script Sync: ' + message, 'Diff Preview');
+    if (choice) await previewJob(job);
 }
 
 async function withErrors(fn) {
@@ -155,9 +159,17 @@ async function withErrors(fn) {
 }
 
 async function commandPull() {
-    await withErrors(async () => {
-        const job = await ensureJob();
+    await withJob(async (job) => {
+        const dirty = configuredJobs().some(entry => entry.jobFullName === job &&
+            vscode.workspace.textDocuments.some(doc => doc.isDirty && doc.uri.scheme === 'file' &&
+                path.relative(entry.localPath, doc.uri.fsPath) === ''));
+        if (dirty) {
+            throw new Error('Save your edits before pulling ' + job);
+        }
         const result = await runCli(['pull', '--job', job]);
+        if (result.code === 2) {
+            return offerPreview(job, 'Local changes kept for ' + job + '. Review before overwriting.');
+        }
         if (result.code !== 0) {
             throw new Error('pull failed with exit code ' + result.code);
         }
@@ -166,24 +178,27 @@ async function commandPull() {
 }
 
 async function commandPush() {
-    await withErrors(async () => {
-        const job = await ensureJob();
+    await withJob(async (job) => {
         const result = await runCli(['push', '--job', job]);
         if (result.code === 2) {
-            vscode.window.showWarningMessage(
-                'Script Sync: push conflict for ' + job + ' (Jenkins changed; pull/merge first)');
-            return;
+            return offerPreview(job, 'Push conflict for ' + job + '. Review before merging.');
         }
         if (result.code !== 0) {
-            throw new Error('push failed with exit code ' + result.code);
+            let data;
+            try { data = JSON.parse(result.stdout); } catch { /* CLI stderr is shown in Output. */ }
+            const issue = data?.results?.find(item => item.errors?.length)?.errors[0];
+            if (issue) {
+                const location = issue.line ? ':' + issue.line + (issue.column ? ':' + issue.column : '') : '';
+                throw new Error(job + location + ' — ' + issue.message);
+            }
+            throw new Error('Push failed for ' + job + '. See Script Sync Output.');
         }
         vscode.window.showInformationMessage('Script Sync: pushed ' + job);
     });
 }
 
 async function commandDiff() {
-    await withErrors(async () => {
-        const job = await ensureJob();
+    await withJob(async (job) => {
         const result = await runCli(['diff', '--job', job]);
         if (result.code === 2) {
             output.show(true);
@@ -197,36 +212,38 @@ async function commandDiff() {
 }
 
 async function commandDiffPreview() {
-    await withErrors(async () => {
-        const job = await ensureJob();
-        const jobs = configuredJobs();
-        const entry = jobs.find((item) => item.jobFullName === job);
-        if (!entry) {
-            throw new Error('Job "' + job + '" is not mapped to a local file in ' + configPath());
-        }
-        if (!fs.existsSync(entry.localPath)) {
-            throw new Error('Local file does not exist yet: ' + entry.localPath + ' (run Pull first)');
-        }
-        const safe = job.replace(/[^A-Za-z0-9._-]+/g, '_');
-        const remoteFile = path.join(os.tmpdir(), 'scriptsync-' + safe + '-' + process.pid + '.groovy');
-        const result = await runCli(['pull', '--job', job, '--out', remoteFile, '--no-state']);
-        if (result.code !== 0) {
-            throw new Error('could not load remote script (exit ' + result.code + ')');
-        }
-        const left = vscode.Uri.file(entry.localPath);
-        const right = vscode.Uri.file(remoteFile);
-        await vscode.commands.executeCommand('vscode.diff', left, right,
-            job + ' (Local ↔ Jenkins)', { preview: true });
-    });
+    await withJob(previewJob);
+}
+
+async function previewJob(job) {
+    const jobs = configuredJobs();
+    const entry = jobs.find((item) => item.jobFullName === job);
+    if (!entry) {
+        throw new Error('Job "' + job + '" is not mapped to a local file in ' + configPath());
+    }
+    if (!fs.existsSync(entry.localPath)) {
+        throw new Error('Local file does not exist yet: ' + entry.localPath + ' (run Pull first)');
+    }
+    const safe = job.replace(/[^A-Za-z0-9._-]+/g, '_');
+    if (!previewDir) previewDir = fs.mkdtempSync(path.join(os.tmpdir(), 'scriptsync-'));
+    const remoteFile = path.join(previewDir, safe + '-' + Date.now() + '.groovy');
+    const result = await runCli(['pull', '--job', job, '--out', remoteFile, '--no-state']);
+    if (result.code !== 0) {
+        throw new Error('could not load remote script (exit ' + result.code + ')');
+    }
+    const left = vscode.Uri.file(entry.localPath);
+    const right = vscode.Uri.file(remoteFile);
+    await vscode.commands.executeCommand('vscode.diff', left, right,
+        job + ' (Local ↔ Jenkins)', { preview: true });
 }
 
 async function commandReport() {
-    await withErrors(async () => {
-        const job = await ensureJob();
+    await withJob(async (job) => {
         const note = await vscode.window.showInputBox({
             prompt: 'Optional note for the reported change',
             placeHolder: 'Describe the local change (optional)'
         });
+        if (note === undefined) return;
         const args = ['report', '--job', job];
         if (note && note.trim()) {
             args.push('--note', note.trim());
@@ -265,6 +282,7 @@ function activate(context) {
 }
 
 function deactivate() {
+    if (previewDir) fs.rmSync(previewDir, { recursive: true, force: true });
 }
 
 module.exports = {

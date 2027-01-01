@@ -120,19 +120,32 @@ public class SyncDashboard extends ManagementLink {
         }
     }
 
-    /** Changes to display, optionally filtered by ?status=PENDING|STALE|APPLIED|DISMISSED. */
+    public String getJobFilter() {
+        StaplerRequest req = Stapler.getCurrentRequest();
+        String job = req == null ? null : req.getParameter("job");
+        return job == null ? "" : job.trim();
+    }
+
+    public String getJobQuery() {
+        return getJobFilter().isEmpty() ? "" : "&job=" + encode(getJobFilter());
+    }
+
     public List<PendingChange> getChanges() {
         PluginImpl store = PluginImpl.get();
-        if (store == null) {
-            return java.util.Collections.emptyList();
-        }
+        return store == null ? java.util.Collections.emptyList() : store.list();
+    }
+
+    public long countStatus(List<PendingChange> changes, String status) {
+        return changes.stream().filter(c -> status.equals(c.getStatus().name())).count();
+    }
+
+    public List<PendingChange> filterChanges(List<PendingChange> changes) {
         String filter = getFilter();
-        if ("ALL".equals(filter)) {
-            return store.list();
-        }
+        String job = getJobFilter().toLowerCase(Locale.ROOT);
         List<PendingChange> result = new ArrayList<>();
-        for (PendingChange c : store.list()) {
-            if (filter.equals(c.getStatus().name())) {
+        for (PendingChange c : changes) {
+            if (("ALL".equals(filter) || filter.equals(c.getStatus().name()))
+                    && c.getJobFullName().toLowerCase(Locale.ROOT).contains(job)) {
                 result.add(c);
             }
         }
@@ -616,6 +629,14 @@ public class SyncDashboard extends ManagementLink {
     public static class ChangeDetail {
 
         private final PendingChange change;
+
+        public String getListQuery() {
+            StaplerRequest req = Stapler.getCurrentRequest();
+            if (req == null || req.getParameter("status") == null) {
+                return "";
+            }
+            return "?status=" + encode(req.getParameter("status")) + "&job=" + encode(req.getParameter("job"));
+        }
 
         public ChangeDetail(PendingChange change) {
             this.change = change;

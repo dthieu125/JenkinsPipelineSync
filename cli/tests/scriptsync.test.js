@@ -143,9 +143,14 @@ async function startMockServer() {
                     return;
                 }
                 if (req.method === 'GET' && route === '/pull') {
+                    if (state.beforePull) state.beforePull();
                     const job = jobState(q('job'));
                     if (!job) {
                         json(404, { status: 'JOB_NOT_FOUND', message: 'no job' });
+                        return;
+                    }
+                    if (q('ifHash') === job.scriptHash) {
+                        json(200, { unchanged: true, scriptHash: job.scriptHash });
                         return;
                     }
                     json(200, {
@@ -464,6 +469,30 @@ test('helper parseArgs, unifiedDiff, atomicWrite, and locks', () => {
     }
 });
 
+test('pull updates clean jobs and preserves edited files and their baseline', async () => {
+    const server = await startMockServer();
+    const dir = tempDir();
+    try {
+        const jobs = { 'a.groovy': 'team/deploy', 'b.groovy': 'team/build' };
+        writeJson(path.join(dir, '.scriptsync.json'), adminConfig(server, dir, { jobs }));
+        const run = () => runCli(['pull'], { cwd: dir, env: { JENKINS_API_TOKEN: 'secret-api' } });
+        assert.equal((await run()).status, 0);
+        const base = sha256(server.state.jobs['team/deploy']);
+        fs.writeFileSync(path.join(dir, 'a.groovy'), 'edited');
+        server.state.jobs['team/deploy'] = 'remote A';
+        server.state.jobs['team/build'] = 'remote B';
+        assert.equal((await run()).status, 2);
+        assert.equal(fs.readFileSync(path.join(dir, 'a.groovy'), 'utf8'), 'edited');
+        assert.equal(fs.readFileSync(path.join(dir, 'b.groovy'), 'utf8'), 'remote B');
+        const state = JSON.parse(fs.readFileSync(path.join(dir, '.state', 'state.json')));
+        assert.equal(state.jobs['team/deploy'].scriptHash, base);
+        assert.equal(state.jobs['team/build'].scriptHash, sha256('remote B'));
+    } finally {
+        await server.close();
+        rmrf(dir);
+    }
+});
+
 test('config token resolution never requires a raw token on disk', () => {
     const dir = tempDir();
     try {
@@ -575,8 +604,12 @@ test('pull, diff --check, push baseHash conflict and report metadata', async () 
         assert.equal(server.state.lastPush.baseHash, state.jobs['team/deploy'].scriptHash);
         assert.match(server.state.jobs['team/deploy'], /echo 'remote'/);
 
-        // Pull remote, edit, then push with matching baseHash succeeds.
+        const saved = fs.readFileSync(localFile, 'utf8');
         result = await run(['pull']);
+        assert.equal(result.status, 2);
+        assert.equal(fs.readFileSync(localFile, 'utf8'), saved);
+        assert.deepEqual(JSON.parse(fs.readFileSync(stateFile)), state);
+        result = await run(['pull', '--force']);
         assert.equal(result.status, 0, result.stderr);
         fs.writeFileSync(localFile, server.state.jobs['team/deploy'].replace("echo 'remote'", "echo 'v2'"));
         result = await run(['push']);
@@ -714,6 +747,45 @@ test('merge preview/resolve and drift/snapshot/ack commands map exit codes', asy
         result = await run(['drift', '--interval', '30']);
         assert.equal(result.status, 0, result.stderr);
         assert.equal(JSON.parse(result.stdout).driftCheckIntervalMinutes, 30);
+    } finally {
+        await server.close();
+        rmrf(dir);
+    }
+});
+
+test('watch requires a baseline, keeps cycle errors and isolates preview files', async () => {
+    const server = await startMockServer();
+    const dir = tempDir();
+    try {
+        const configPath = path.join(dir, '.scriptsync.json');
+        writeJson(configPath, adminConfig(server, dir));
+        const run = (args) => runCli(['--config', configPath].concat(args), {
+            cwd: dir, env: { JENKINS_API_TOKEN: 'secret-api' }
+        });
+        const file = path.join(dir, 'scripts', 'deploy.groovy');
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, 'unsynced');
+        const cycles = ['watch', '--cycles', '2', '--interval-ms', '1'];
+        assert.equal((await run(['watch', '--once', '--dry-run'])).status, 2);
+        assert.equal((await run(cycles)).status, 2);
+        assert.equal(server.state.lastPush, null);
+        assert.equal(fs.readFileSync(file, 'utf8'), 'unsynced');
+        assert.equal((await run(['pull', '--force'])).status, 0);
+        const state = path.join(dir, '.state', 'state.json');
+        const original = fs.readFileSync(state, 'utf8');
+        server.state.jobs['team/deploy'] = 'new remote';
+        assert.equal((await run(['pull', '--out', 'preview.groovy'])).status, 0);
+        assert.equal(fs.readFileSync(state, 'utf8'), original);
+        assert.equal(fs.readFileSync(path.join(dir, 'preview.groovy'), 'utf8'), 'new remote');
+        assert.equal((await run(cycles)).status, 0);
+        assert.equal(fs.readFileSync(file, 'utf8'), 'new remote');
+        assert.match(server.state.requests.at(-1).query, /ifHash=/);
+        let n = 0;
+        server.state.beforePull = () => { server.state.jobs['team/deploy'] = ++n === 1 ? null : 'new remote'; };
+        assert.equal((await run(cycles)).status, 1);
+        server.state.beforePull = () => { fs.writeFileSync(file, 'edited while waiting'); };
+        assert.equal((await run(['pull'])).status, 2);
+        assert.equal(fs.readFileSync(file, 'utf8'), 'edited while waiting');
     } finally {
         await server.close();
         rmrf(dir);

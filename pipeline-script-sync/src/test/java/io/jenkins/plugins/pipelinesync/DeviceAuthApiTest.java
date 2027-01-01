@@ -123,6 +123,12 @@ public class DeviceAuthApiTest {
         WebResponse pull = get(wc, r, "script-sync-api/pull?job=demo", token);
         assertEquals(200, pull.getStatusCode());
         assertEquals(INITIAL, json(pull).getString("script"));
+        String hash = json(pull).getString("scriptHash");
+        JSONObject same = json(get(wc, r, "script-sync-api/pull?job=demo&ifHash=" + hash, token));
+        assertTrue(same.getBoolean("unchanged"));
+        assertEquals(hash, same.getString("scriptHash"));
+        assertFalse(same.has("script"));
+        assertEquals(INITIAL, json(get(wc, r, "script-sync-api/pull?job=demo&ifHash=old", token)).getString("script"));
 
         String reportBody = new JSONObject().element("jobFullName", "demo").element("script", UPDATED)
                 .element("localPath", "demo.groovy").element("note", "from device")

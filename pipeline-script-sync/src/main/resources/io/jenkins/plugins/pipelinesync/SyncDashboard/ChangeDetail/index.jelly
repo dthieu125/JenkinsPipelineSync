@@ -138,7 +138,7 @@
                     onclick="return confirm('Dismiss this change? The local file will not be modified.');">Dismiss</button>
           </f:form>
         </j:if>
-        <a class="jenkins-button" href="${rootURL}/manage/script-sync/">Back to list</a>
+        <a class="jenkins-button" href="${rootURL}/manage/script-sync/${it.listQuery}">Back to list</a>
       </div>
     </l:main-panel>
   </l:layout>

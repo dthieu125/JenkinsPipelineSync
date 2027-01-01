@@ -315,7 +315,7 @@ function requestApi(config, configPath, env, method, apiPath, body, extra) {
             ? null : Buffer.from(JSON.stringify(body), 'utf8');
         const headers = Object.assign({
             Accept: 'application/json',
-            'User-Agent': 'scriptsync-cli/2.2.0'
+            'User-Agent': 'scriptsync-cli/2.3.0'
         }, authHeaders(config, configPath, env));
         if (payload) {
             headers['Content-Type'] = 'application/json';
@@ -835,7 +835,10 @@ async function cmdPull(opts, ctx) {
     if (!entries.length) {
         throw new Error('no jobs configured');
     }
-    if (opts.out && entries.length === 1 && !entries[0].outPath) {
+    if (opts.out && entries.length !== 1) {
+        throw new Error('--out requires a single job');
+    }
+    if (opts.out && !entries[0].outPath) {
         entries[0].outPath = path.resolve(ctx.cwd, String(opts.out));
     }
     const state = readState(config, configPath);
@@ -843,7 +846,7 @@ async function cmdPull(opts, ctx) {
     let exitCode = EXIT_OK;
     for (const entry of entries) {
         const response = await client.get('/pull' + query({ job: entry.jobFullName }));
-        if (!isApiOk(response, response.data) || typeof response.data.script !== 'string') {
+        if (!isApiOk(response, response.data) || typeof response.data?.script !== 'string') {
             ctx.io.err('pull failed for ' + entry.jobFullName + ': ' + (
                 response.data && response.data.message ? response.data.message : response.status) + '\n');
             exitCode = EXIT_ERROR;
@@ -856,20 +859,29 @@ async function cmdPull(opts, ctx) {
             continue;
         }
         const target = entry.outPath || entry.localPath;
-        atomicWrite(target, data.script);
         const hash = data.scriptHash || sha256Hex(data.script);
-        state.jobs[entry.jobFullName] = {
-            localPath: entry.relativePath,
-            scriptHash: hash,
-            syncedAt: new Date().toISOString()
-        };
+        const current = fs.existsSync(target) ? sha256Hex(fs.readFileSync(target, 'utf8')) : null;
+        const baseline = !opts.out && state.jobs[entry.jobFullName]?.scriptHash;
+        if (current && current !== hash && current !== baseline && opts.force !== true) {
+            ctx.io.err('Skipped ' + entry.jobFullName + ': local changes in ' + target
+                + '. Review diff before using pull --force.\n');
+            if (exitCode === EXIT_OK) exitCode = EXIT_FOUND;
+            continue;
+        }
+        if (current !== hash) atomicWrite(target, data.script);
+        if (!opts.out && !opts.noState) {
+            state.jobs[entry.jobFullName] = {
+                localPath: entry.relativePath, scriptHash: hash, syncedAt: new Date().toISOString()
+            };
+        }
         pulled.push({ jobFullName: entry.jobFullName, localPath: target, scriptHash: hash });
     }
-    if (!opts.stdout && !opts.noState) {
+    if (pulled.length && !opts.stdout && !opts.out && !opts.noState) {
         writeState(config, configPath, state);
     }
     if (!opts.stdout) {
-        printJson(ctx.io, { status: exitCode === EXIT_OK ? 'OK' : 'ERROR', pulled });
+        const status = exitCode === EXIT_FOUND ? 'CONFLICT' : (exitCode === EXIT_OK ? 'OK' : 'ERROR');
+        printJson(ctx.io, { status, pulled });
     }
     return exitCode;
 }
@@ -1030,21 +1042,28 @@ async function runWatchCycle(config, configPath, ctx, opts, client) {
         const actions = [];
         let exitCode = EXIT_OK;
         for (const entry of entries) {
-            const response = await client.get('/pull' + query({ job: entry.jobFullName }));
-            if (!isApiOk(response, response.data) || typeof response.data.script !== 'string') {
+            const remembered = state.jobs[entry.jobFullName]?.scriptHash;
+            const ifHash = fs.existsSync(entry.localPath) ? remembered : undefined;
+            const response = await client.get('/pull' + query({ job: entry.jobFullName, ifHash }));
+            const same = ifHash && response.data?.unchanged === true && response.data.scriptHash === ifHash;
+            if (!isApiOk(response, response.data) || (!same && typeof response.data?.script !== 'string')) {
                 actions.push({
                     jobFullName: entry.jobFullName,
                     action: 'error',
                     message: response.data && response.data.message ? response.data.message : ('HTTP ' + response.status)
                 });
-                exitCode = exitCode === EXIT_OK ? EXIT_ERROR : exitCode;
+                exitCode = EXIT_ERROR;
                 continue;
             }
             const remote = response.data.script;
             const remoteHash = response.data.scriptHash || sha256Hex(remote);
             const localExists = fs.existsSync(entry.localPath);
             const local = localExists ? fs.readFileSync(entry.localPath, 'utf8') : null;
-            const remembered = state.jobs[entry.jobFullName] && state.jobs[entry.jobFullName].scriptHash;
+            if (!localExists && same) {
+                actions.push({ jobFullName: entry.jobFullName, action: 'error', message: 'File removed during pull. Retry.' });
+                exitCode = EXIT_ERROR;
+                continue;
+            }
             if (!localExists) {
                 if (!opts.dryRun) {
                     atomicWrite(entry.localPath, remote);
@@ -1055,15 +1074,22 @@ async function runWatchCycle(config, configPath, ctx, opts, client) {
                 actions.push({ jobFullName: entry.jobFullName, action: 'pulled', reason: 'local-missing' });
                 continue;
             }
-            if (local === remote) {
+            const localHash = sha256Hex(local);
+            if (localHash === remoteHash) {
                 state.jobs[entry.jobFullName] = {
                     localPath: entry.relativePath, scriptHash: remoteHash, syncedAt: new Date().toISOString()
                 };
                 actions.push({ jobFullName: entry.jobFullName, action: 'noop' });
                 continue;
             }
-            const localHash = sha256Hex(local);
-            if (remembered && localHash === remembered) {
+            if (!remembered) {
+                actions.push({ jobFullName: entry.jobFullName, localPath: entry.localPath,
+                    action: 'conflict', reason: 'no-baseline',
+                    message: 'Review diff, then choose pull --force, push or report.' });
+                if (exitCode === EXIT_OK) exitCode = EXIT_FOUND;
+                continue;
+            }
+            if (localHash === remembered) {
                 // Local untouched since last sync; remote moved -> fast-forward pull.
                 if (!opts.dryRun) {
                     atomicWrite(entry.localPath, remote);
@@ -1074,8 +1100,7 @@ async function runWatchCycle(config, configPath, ctx, opts, client) {
                 actions.push({ jobFullName: entry.jobFullName, action: 'pulled', reason: 'remote-changed' });
                 continue;
             }
-            if (!remembered || remembered === remoteHash) {
-                // Remote untouched (or unknown baseline); local changed -> direct push with baseHash.
+            if (remembered === remoteHash) {
                 if (opts.dryRun) {
                     actions.push({ jobFullName: entry.jobFullName, action: 'would-push', baseHash: remoteHash });
                     continue;
@@ -1096,7 +1121,7 @@ async function runWatchCycle(config, configPath, ctx, opts, client) {
                     exitCode = exitCode === EXIT_ERROR ? exitCode : EXIT_FOUND;
                 } else {
                     actions.push({ jobFullName: entry.jobFullName, action: 'error', result: pushData });
-                    exitCode = exitCode === EXIT_OK ? EXIT_ERROR : exitCode;
+                    exitCode = EXIT_ERROR;
                 }
                 continue;
             }
@@ -1116,7 +1141,7 @@ async function runWatchCycle(config, configPath, ctx, opts, client) {
                 actions.push({ jobFullName: entry.jobFullName, action: 'reported', changeId: reportData.id });
             } else {
                 actions.push({ jobFullName: entry.jobFullName, action: 'error', result: reportData });
-                exitCode = exitCode === EXIT_OK ? EXIT_ERROR : exitCode;
+                exitCode = EXIT_ERROR;
             }
         }
         if (!opts.dryRun) {
@@ -1140,6 +1165,7 @@ async function cmdWatch(opts, ctx) {
     const cycles = opts.cycles ? Math.max(1, Number(opts.cycles)) : Infinity;
     const interval = opts.intervalMs ? Number(opts.intervalMs) : Number(config.pollIntervalMs);
     let count = 0;
+    let exitCode = EXIT_OK;
     let stopping = false;
     const stop = () => { stopping = true; };
     process.once('SIGINT', stop);
@@ -1147,13 +1173,16 @@ async function cmdWatch(opts, ctx) {
     while (!stopping && count < cycles) {
         const result = await runWatchCycle(config, configPath, ctx, opts, client);
         printJson(ctx.io, Object.assign({ cycle: count + 1, at: new Date().toISOString() }, result));
+        if (result.exitCode === EXIT_ERROR || exitCode === EXIT_OK) {
+            exitCode = result.exitCode || EXIT_OK;
+        }
         count++;
         if (stopping || count >= cycles) {
             break;
         }
         await new Promise((resolve) => setTimeout(resolve, interval));
     }
-    return EXIT_OK;
+    return exitCode;
 }
 
 function gitRun(cwd, args) {
@@ -1547,7 +1576,7 @@ function usage() {
         '  enroll          Exchange --code <code> --device-name <name> for a token saved in tokenFile (0600)',
         '  jobs            List jobs visible to the current credentials',
         '  status          Show job status (--job)',
-        '  pull            Pull mapped jobs to local files (--job, --out, --stdout)',
+        '  pull            Pull mapped jobs to local files (--job, --out, --stdout, --force)',
         '  push            Push local files (--job, --file, --base-hash, --no-base-hash, --skip-validation)',
         '  diff            Diff local files vs Jenkins; exits 2 when differences exist (--check)',
         '  report          Report a local change (--job, --file, --note, --branch, --commit-sha, --pr-url)',

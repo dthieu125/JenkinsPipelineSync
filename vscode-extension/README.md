@@ -1,4 +1,4 @@
-# Pipeline Script Sync — VS Code extension (2.2.0)
+# Pipeline Script Sync — VS Code extension (2.3.0)
 
 Thin `child_process` wrapper around `cli/scriptsync.js`. It contributes six
 commands to the Command Palette:
@@ -22,6 +22,8 @@ commands to the Command Palette:
 3. Load `vscode-extension/` as an unpacked extension (or package it with
    `vsce` on a machine that has it installed; the extension itself has no npm
    dependencies).
+
+Use the 2.3.0 CLI alongside this extension. The job picker puts the active file first. Save any unsaved edits before Pull. When Pull or Push reports a conflict, choose **Diff Preview** to compare versions. Pull will keep edited files on disk. Use the CLI with `pull --job <name> --force` only after saving a backup.
 
 ## Settings
 

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.0] - 2027-01-01
+
+- Review pending and stale changes at the top of Script Sync. Search by job or folder and return from a diff with filters intact.
+- CLI Watch stops on divergent files without a baseline. Pull protects local edits, supports explicit `--force`, and keeps `--out` separate from sync state.
+- Watch requests `pull?job=…&ifHash=…` to skip unchanged script bodies. Older clients still receive full responses. Finite runs retain errors and conflicts across cycles.
+- VS Code prioritizes the active file, blocks Pull on unsaved documents, offers Diff Preview on conflicts, and shows validation locations.
+
 ## [2.2.0] - 2026-12-24
 
 Workflow expansion (Phase C): cross-platform CLI and VS Code extension, Git/PR review metadata, scoped authorization, web three-way merge, drift/snapshot detection, and CI helpers.

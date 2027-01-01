@@ -93,11 +93,16 @@ public class ScriptSyncApi implements UnprotectedRootAction {
             respondError(rsp, 409, "UNSUPPORTED", "definitionType=" + SyncService.definitionType(job));
             return;
         }
+        String hash = SyncService.scriptHash(script);
+        if (hash.equals(req.getParameter("ifHash"))) {
+            respondJson(rsp, 200, new JSONObject().element("scriptHash", hash).element("unchanged", true));
+            return;
+        }
         JSONObject body = new JSONObject()
                 .element("jobFullName", job.getFullName())
                 .element("definitionType", SyncService.definitionType(job))
                 .element("sandbox", SyncService.isSandbox(job))
-                .element("scriptHash", SyncService.scriptHash(script))
+                .element("scriptHash", hash)
                 .element("script", script);
         respondJson(rsp, 200, body);
     }

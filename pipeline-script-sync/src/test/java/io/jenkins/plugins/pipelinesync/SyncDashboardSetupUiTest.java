@@ -236,7 +236,15 @@ public class SyncDashboardSetupUiTest {
         assertNotNull(pending.getFormByName("prune"));
         assertNotNull(pending.getFirstByXPath("//a[contains(@href, '?status=ALL')]"));
 
-        HtmlPage detail = wc.goTo("manage/script-sync/change/" + id + "/");
+        assertTrue(pending.asNormalizedText().contains("Pending (1)"));
+        HtmlPage match = wc.goTo("manage/script-sync/?status=PENDING&job=DEMO");
+        assertNotNull(match.getFirstByXPath("//a[contains(@href, '/job/demo-ui/')]"));
+        HtmlPage other = wc.goTo("manage/script-sync/?status=PENDING&job=other");
+        assertTrue(other.asNormalizedText().contains("No changes match"));
+
+        HtmlElement review = match.getFirstByXPath("//a[contains(@href, '/change/" + id + "/')]");
+        HtmlPage detail = review.click();
+        assertNotNull(detail.getFirstByXPath("//a[contains(@href, '?status=PENDING&job=DEMO')]"));
         assertNotNull(detail.getFirstByXPath("//tr[contains(@class, 'diff-change')]"));
         HtmlForm pushForm = detail.getFormByName("push");
         assertNotNull(pushForm);

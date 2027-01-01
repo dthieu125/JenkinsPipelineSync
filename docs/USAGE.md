@@ -8,7 +8,13 @@
 - Sửa script trên Jenkins → watcher **tự pull** về file local.
 - Cả hai bên cùng sửa → **conflict**: watcher mở `code --diff` trong VS Code để giải quyết thủ công (chỉ mở một lần cho mỗi cặp revision xung đột).
 
-Artifact plugin đã build sẵn, có version: [`dist/pipeline-script-sync-2.2.0.hpi`](../dist/pipeline-script-sync-2.2.0.hpi). Các bản [`dist/pipeline-script-sync-2.1.0.hpi`](../dist/pipeline-script-sync-2.1.0.hpi), [`dist/pipeline-script-sync-2.0.0.hpi`](../dist/pipeline-script-sync-2.0.0.hpi) và [`dist/pipeline-script-sync-1.0.0.hpi`](../dist/pipeline-script-sync-1.0.0.hpi) vẫn được giữ cho cài đặt cũ. Xem lịch sử thay đổi tại [`CHANGELOG.md`](../CHANGELOG.md) và sơ đồ luồng hoạt động chi tiết tại [`README.md` mục How it works](../README.md#how-it-works).
+Artifact plugin đã build sẵn, có version: [`dist/pipeline-script-sync-2.3.0.hpi`](../dist/pipeline-script-sync-2.3.0.hpi). Các bản [`dist/pipeline-script-sync-2.1.0.hpi`](../dist/pipeline-script-sync-2.1.0.hpi), [`dist/pipeline-script-sync-2.0.0.hpi`](../dist/pipeline-script-sync-2.0.0.hpi) và [`dist/pipeline-script-sync-1.0.0.hpi`](../dist/pipeline-script-sync-1.0.0.hpi) vẫn được giữ cho cài đặt cũ. Xem lịch sử thay đổi tại [`CHANGELOG.md`](../CHANGELOG.md) và sơ đồ luồng hoạt động chi tiết tại [`README.md` mục How it works](../README.md#how-it-works).
+
+**Mới trong 2.3.0**
+
+- Vào **Manage Jenkins → Script Sync** để xem Pending và Stale, tìm theo tên job hoặc thư mục. Bấm **View diff** rồi **Back to list** để trở về đúng bộ lọc.
+- Cập nhật riêng CLI và extension VS Code trên máy dev. HPI chỉ cài phần Jenkins. Extension ưu tiên job của file đang mở, chặn Pull nếu chưa lưu và cho xem Diff Preview khi xung đột.
+- Khi Watch chưa có mốc đồng bộ và hai bản khác nhau, job đó dừng ở `no-baseline`. Chạy `node cli/scriptsync.js diff --job team/deploy` rồi chọn `report` để gửi duyệt, `push` để cập nhật Jenkins nếu có quyền, hoặc `pull --job team/deploy --force` để thay file local. Sao lưu phần cần giữ trước khi dùng `--force`.
 
 **Mới trong 2.2.0 (Phase C):**
 
@@ -24,9 +30,9 @@ Artifact plugin đã build sẵn, có version: [`dist/pipeline-script-sync-2.2.0
 
 ```
 pipeline-script-sync/                # Jenkins plugin (Java 17, Jenkins >= 2.479.3)
-  target/pipeline-script-sync-2.2.0.hpi  # artifact sau khi build
+  target/pipeline-script-sync-2.3.0.hpi  # artifact sau khi build
 dist/
-  pipeline-script-sync-2.2.0.hpi     # artifact 2.2.0 cài lên Jenkins (hiện tại)
+  pipeline-script-sync-2.3.0.hpi     # artifact 2.3.0 cài lên Jenkins (hiện tại)
   pipeline-script-sync-2.1.0.hpi     # artifact 2.1.0
   pipeline-script-sync-2.0.0.hpi     # artifact 2.0.0
   pipeline-script-sync-1.0.0.hpi     # artifact 1.0.0 (cho cài đặt cũ)
@@ -40,13 +46,13 @@ watcher/
   config.admin.sample.json           # cấu hình mẫu admin CLI cho export/import
   tests/                             # parse check + simulation harness PowerShell
 cli/
-  scriptsync.js                      # CLI Node.js >= 18 đa nền tảng, không dependency (2.2.0)
+  scriptsync.js                      # CLI Node.js >= 18 đa nền tảng, không dependency (2.3.0)
   bin/scriptsync                     # launcher POSIX
   bin/scriptsync.cmd                 # launcher Windows
   scriptsync.config.example.json     # cấu hình mẫu (token qua env/token file)
   tests/scriptsync.test.js           # test Node với mock HTTP server
 vscode-extension/
-  package.json                       # manifest/commands/settings (2.2.0)
+  package.json                       # manifest/commands/settings (2.3.0)
   extension.js                       # wrapper child_process gọi CLI
   README.md                          # hướng dẫn extension
 docs/USAGE.md                        # tài liệu này
@@ -65,7 +71,7 @@ LICENSE                              # MIT License
 
    Nếu `java`/`mvn` chưa có trên `PATH`, hãy cài JDK 17+ và Maven 3.9+ rồi set `JAVA_HOME`/`MAVEN_HOME`. Repo không kèm file `%USERPROFILE%\tools\env.ps1`; nếu máy bạn có helper đó thì có thể load trước khi chạy.
 
-2. **Cài lên Jenkins thật:** Manage Jenkins → Plugins → Advanced → Upload Plugin → chọn `dist/pipeline-script-sync-2.2.0.hpi` (hoặc file versioned trong `pipeline-script-sync/target/` sau khi build). Các bản `dist/pipeline-script-sync-2.1.0.hpi`, `dist/pipeline-script-sync-2.0.0.hpi` và `dist/pipeline-script-sync-1.0.0.hpi` vẫn có thể cài cho hệ thống cũ; 2.2.0 tương thích ngược với 2.1.0/2.0.0 (field XML mới đều optional, scope rỗng = tất cả job như cũ, watcher 2.1.0/2.0.0 vẫn chạy).
+2. **Cài lên Jenkins thật:** Manage Jenkins → Plugins → Advanced → Upload Plugin → chọn `dist/pipeline-script-sync-2.3.0.hpi` (hoặc file versioned trong `pipeline-script-sync/target/` sau khi build). Các bản `dist/pipeline-script-sync-2.1.0.hpi`, `dist/pipeline-script-sync-2.0.0.hpi` và `dist/pipeline-script-sync-1.0.0.hpi` vẫn có thể cài cho hệ thống cũ; 2.2.0 tương thích ngược với 2.1.0/2.0.0 (field XML mới đều optional, scope rỗng = tất cả job như cũ, watcher 2.1.0/2.0.0 vẫn chạy).
 3. Yêu cầu: Jenkins **≥ 2.479.3**. Plugin khai báo dependency với `workflow-job`, `workflow-cps` (và các transitive dependency như `workflow-api`, `workflow-step-api`, `workflow-support`, `script-security`, `scm-api`, `structs`, `ionicons-api`). Jenkins sẽ tự resolve/cài các dependency cần thiết từ Update Center khi upload HPI.
 
 ### Build từ source
@@ -85,8 +91,8 @@ mvn -B clean package
 
 Kết quả có version:
 
-- `pipeline-script-sync/target/pipeline-script-sync-2.2.0.hpi`
-- `dist/pipeline-script-sync-2.2.0.hpi` (do `build.ps1` copy)
+- `pipeline-script-sync/target/pipeline-script-sync-2.3.0.hpi`
+- `dist/pipeline-script-sync-2.3.0.hpi` (do `build.ps1` copy)
 - `dist/pipeline-script-sync-2.1.0.hpi`, `dist/pipeline-script-sync-2.0.0.hpi` và `dist/pipeline-script-sync-1.0.0.hpi` được giữ nguyên; build không xoá artifact cũ trong `dist/`.
 
 ## 3. Đăng ký thiết bị và cấu hình watcher
@@ -514,7 +520,7 @@ powershell -ExecutionPolicy Bypass -File watcher\import.ps1 `
 - Watcher 2.0.0/2.1.0 và các script export/import hiện có tiếp tục hoạt động với plugin 2.2.0; các endpoint cũ giữ contract (thêm field tùy chọn, `baseHash` tùy chọn).
 - Plugin XML 2.0.0/2.1.0 tự dùng default cho field mới: `scopes` rỗng = tất cả job như cũ, chưa có drift alert/interval, pending change chưa có metadata Git (null); dữ liệu changes/devices/history cũ được giữ nguyên.
 - `pipeline-model-definition` là dependency chỉ dùng cho validation Declarative (không bắt buộc khi load plugin); thiếu plugin thì validation Declarative fail-closed, có thể override bằng admin.
-- `dist/` giữ đủ `pipeline-script-sync-1.0.0.hpi`, `pipeline-script-sync-2.0.0.hpi`, `pipeline-script-sync-2.1.0.hpi`, và thêm `pipeline-script-sync-2.2.0.hpi`.
+- `dist/` giữ đủ `pipeline-script-sync-1.0.0.hpi`, `pipeline-script-sync-2.0.0.hpi`, `pipeline-script-sync-2.1.0.hpi`, `pipeline-script-sync-2.2.0.hpi` và `pipeline-script-sync-2.3.0.hpi`.
 
 ## 7. Phase C 2.2.0 — CLI đa nền tảng, scope, Git/PR, 3-way merge, drift, CI
 
@@ -552,10 +558,10 @@ node cli/scriptsync.js watch --once
 ```
 
 - `init` ghi config không chứa token (`--force` ghi đè; `--jobs-file` nạp map `jobs`). Nếu truyền `--code`/`--device-name` thì enroll luôn. `enroll` POST `{code, deviceName}` tới `/enroll`, ghi token trả về vào `tokenFile` (`0600` trên POSIX), không ghi vào config; mã sai không ghi đè token cũ.
-- `pull` ghi file local atomic và lưu hash vào state. `push` gửi `baseHash` lấy từ state (hoặc `--base-hash`); nếu Jenkins đã đổi từ lúc quan sát hash, server trả `CONFLICT` (exit 2) và không sửa job. `--no-base-hash` tắt kiểm tra; `--skip-validation` là override admin.
+- `pull` bỏ qua file đã sửa và trả mã 2. File sạch vẫn đồng bộ. Dùng `--out <file>` để tải bản xem trước của một job mà không cập nhật mốc đồng bộ. `push` gửi `baseHash` lấy từ state (hoặc `--base-hash`); nếu Jenkins đã đổi từ lúc quan sát hash, server trả `CONFLICT` (exit 2) và không sửa job. `--no-base-hash` tắt kiểm tra; `--skip-validation` là override admin.
 - `diff` in unified diff local → Jenkins, exit `2` khi có khác biệt (`--check` tương đương, `--json` cho output máy đọc). File local chưa tồn tại được diff như rỗng.
 - `report` gửi nội dung file local kèm `--note`, `--branch`, `--commit-sha`, `--pr-url` nếu có.
-- `watch` chạy chu kỳ poll: thiếu file local → pull; local không đổi, Jenkins đổi → pull; Jenkins không đổi, local đổi → push kèm `baseHash`; cả hai đổi → report thay đổi local để review. Khóa thư mục `<stateDir>/locks/<name>.lock` tuần tự hóa chu kỳ và tự hết hạn khóa stale (`lockStaleMs`); `--once` chạy một chu kỳ, `--cycles N` giới hạn vòng lặp, `--dry-run` chỉ in hành động dự kiến không ghi file/state.
+- `watch --cycles N` trả mã 1 nếu có vòng lỗi, 2 nếu chỉ gặp xung đột, 0 khi thành công. Với Jenkins plugin 2.3.0, `ifHash` giúp bỏ qua nội dung script không đổi. Watch tải về nếu thiếu file. Khi đã có mốc, Watch tải bản Jenkins nếu chỉ Jenkins thay đổi, push kèm `baseHash` nếu chỉ local thay đổi và gửi report nếu cả hai cùng thay đổi. Khóa thư mục `<stateDir>/locks/<name>.lock` tuần tự hóa chu kỳ và tự hết hạn khóa stale (`lockStaleMs`); `--once` chạy một chu kỳ, `--cycles N` giới hạn vòng lặp, `--dry-run` chỉ in hành động dự kiến không ghi file/state.
 - `git-review` checkout/tạo `--branch`, commit file được map với `--message`, tùy chọn push (`--remote`, bỏ qua bằng `--no-push`), rồi report kèm branch, commit SHA và PR URL nếu có.
 - `export` phân trang `/export` (mặc định `--limit 100`, hoặc `--out <file>`) thành `{jobs, totalInline, unsupported}`. `import` gửi từng job tới `/import` (`--create-missing`, `--dry-run`, `--skip-validation`).
 - `merge --id <changeId>` xem preview 3-way và exit 2 khi còn conflict; `--resolve local,remote` (hoặc `--apply` khi tự merge không conflict) gửi resolutions để apply.
@@ -682,8 +688,8 @@ Kết hợp với `code --diff` từ watcher khi có conflict → trải nghiệ
 - `vscode-extension/` — wrapper lệnh VS Code mỏng gọi CLI (`vscode.diff` preview).
 - `build.ps1` / `build.bat` — build một lệnh, xuất artifact `.hpi` có version trong `target/` và `dist/`.
 
-## 11. Trạng thái kiểm chứng 2.2.0
+## 11. Trạng thái kiểm chứng 2.3.0
 
-Đã chạy tự động: full Maven test suite (144 test, 0 failure/error, 1 skip có sẵn), Node CLI mock-server suite (`node --test cli/tests/scriptsync.test.js`, 8 test), `node --check` cho CLI và VS Code extension, parse/simulation harness PowerShell của `watcher/`.
+Đã chạy tự động: full Maven test suite (144 test, 0 failure/error, 1 skip có sẵn), Node CLI mock-server suite (`node --test cli/tests/scriptsync.test.js`, 10 test), `node --check` cho CLI và VS Code extension, parse/simulation harness PowerShell của `watcher/`.
 
 Chưa chạy thật, giữ pending: Phase A Task 29, Phase B Task 17, và các mục Phase C ở mục 7.8 (Jenkins thật, browser thật, Windows PowerShell 5.1 thật, VS Code host thật, CLI thật trên từng OS).
