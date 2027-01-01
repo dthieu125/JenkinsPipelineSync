@@ -174,3 +174,20 @@
   color: #57606a;
   font-size: 0.9em;
 }
+
+#pipeline-config {
+  margin: 1rem 0;
+  padding: 1rem;
+  border: 1px solid var(--input-border, #aaa);
+  border-radius: 0.5rem;
+}
+#pipeline-config summary { cursor: pointer; }
+#config-job { max-width: 25rem; }
+#config-text, #config-diff {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  font-family: monospace;
+  tab-size: 2;
+}
+#config-diff { max-height: 28rem; overflow: auto; }

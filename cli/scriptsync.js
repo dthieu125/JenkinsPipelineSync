@@ -24,6 +24,7 @@ const EXIT_FOUND = 2;
 
 const COMMANDS = [
     'init', 'enroll', 'jobs', 'pull', 'push', 'diff', 'report', 'status', 'watch',
+    'config-export', 'config-import', 'config-history', 'config-rollback', 'config-backup', 'config-restore',
     'git-review', 'validate', 'export', 'import', 'history', 'rollback',
     'merge', 'drift', 'snapshot', 'help'
 ];
@@ -315,7 +316,7 @@ function requestApi(config, configPath, env, method, apiPath, body, extra) {
             ? null : Buffer.from(JSON.stringify(body), 'utf8');
         const headers = Object.assign({
             Accept: 'application/json',
-            'User-Agent': 'scriptsync-cli/2.3.0'
+            'User-Agent': 'scriptsync-cli/3.0.0'
         }, authHeaders(config, configPath, env));
         if (payload) {
             headers['Content-Type'] = 'application/json';
@@ -1566,12 +1567,139 @@ async function cmdSnapshot(opts, ctx) {
     return EXIT_OK;
 }
 
+async function backupConfigurations(client, opts, ctx) {
+    if (typeof opts.out !== 'string') throw new Error('Use --out <new directory>');
+    const dir = path.resolve(ctx.cwd, opts.out);
+    const response = await client.get('/jobs');
+    if (!isApiOk(response, response.data)) throw apiError(response, response.data);
+    const jobs = response.data.jobs.map(item => item.name)
+        .filter(name => !opts.folder || name.startsWith(opts.folder + '/')).sort();
+    if (!jobs.length) throw new Error('No pipelines found');
+    fs.mkdirSync(dir, { mode: 0o700 });
+    const entries = [];
+    const failed = [];
+    for (const job of jobs) {
+        const result = await client.get('/configExport' + query({ job }));
+        if (!isApiOk(result, result.data) || typeof result.data?.yaml !== 'string') {
+            failed.push({ job, error: result.data?.message || result.status });
+            continue;
+        }
+        const file = 'job-' + job.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) + '-' + sha256Hex(job).slice(0, 16) + '.yaml';
+        fs.writeFileSync(path.join(dir, file), result.data.yaml, { flag: 'wx', mode: 0o600 });
+        entries.push({ job, file });
+    }
+    const manifest = { entries, failed };
+    atomicWrite(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', 0o600);
+    printJson(ctx.io, manifest);
+    return failed.length ? EXIT_ERROR : EXIT_OK;
+}
+
+async function restoreConfigurations(client, opts, ctx) {
+    if (typeof opts.dir !== 'string') throw new Error('Use --dir <backup directory>');
+    const dir = path.resolve(ctx.cwd, opts.dir);
+    const { entries, failed } = JSON.parse(readTextFile(path.join(dir, 'manifest.json')));
+    if (!Array.isArray(entries) || !entries.length || !Array.isArray(failed) || failed.length) {
+        throw new Error('Empty or incomplete backup');
+    }
+    const plans = [];
+    const jobs = new Set();
+    for (const { job, file } of entries) {
+        if (typeof job !== 'string' || !job || jobs.has(job) || typeof file !== 'string'
+                || !/^job-[a-zA-Z0-9_-]+[.]yaml$/.test(file) || !fs.lstatSync(path.join(dir, file)).isFile()) {
+            throw new Error('Invalid backup entry');
+        }
+        jobs.add(job);
+        const body = { jobFullName: job, yaml: readTextFile(path.join(dir, file)) };
+        const result = await client.post('/configImport', body);
+        if (result.data?.status !== 'DRY_RUN' || !result.data.previewHash) {
+            printJson(ctx.io, { job, error: result.data });
+            return EXIT_ERROR;
+        }
+        plans.push({ body, preview: result.data });
+    }
+    const hash = sha256Hex(JSON.stringify(plans.map(p => [p.body.jobFullName, p.preview.previewHash])));
+    if (opts.apply === undefined) {
+        printJson(ctx.io, { status: 'DRY_RUN', previewHash: hash, jobs: plans.map(p => p.preview) });
+        return EXIT_OK;
+    }
+    if (opts.apply !== hash) throw new Error('Backup or destination changed. Preview again.');
+    const completed = [];
+    for (const { body, preview } of plans) {
+        let result;
+        try {
+            result = await client.post('/configImport', { ...body, apply: true, previewHash: preview.previewHash });
+        } catch (error) {
+            printJson(ctx.io, { completed, unknown: body.jobFullName, error: error.message });
+            return EXIT_ERROR;
+        }
+        if (!['APPLIED', 'UNCHANGED'].includes(result.data?.status)) {
+            printJson(ctx.io, { completed, failed: body.jobFullName, error: result.data });
+            return EXIT_ERROR;
+        }
+        completed.push(body.jobFullName);
+    }
+    printJson(ctx.io, { completed });
+    return EXIT_OK;
+}
+
+async function cmdConfiguration(command, opts, ctx) {
+    if (opts.dryRun && opts.apply !== undefined) throw new Error('Cannot combine --dry-run with --apply');
+    if (opts.job !== undefined && typeof opts.job !== 'string') throw new Error('Missing --job value');
+    const configPath = resolveConfigPath(opts, ctx.cwd, ctx.env);
+    const client = makeClient(loadConfig(configPath), configPath, ctx.env);
+    if (command === 'config-backup') return backupConfigurations(client, opts, ctx);
+    if (command === 'config-restore') return restoreConfigurations(client, opts, ctx);
+    if (command === 'config-history') {
+        if (typeof opts.job !== 'string') throw new Error('Use --job <name>');
+        const result = await client.get('/configExport' + query({ job: opts.job }));
+        if (!isApiOk(result, result.data)) throw apiError(result, result.data);
+        printJson(ctx.io, { job: opts.job, backups: result.data.backups });
+        return EXIT_OK;
+    }
+    if (command === 'config-export') {
+        if (typeof opts.job !== 'string' || typeof opts.out !== 'string') {
+            throw new Error('config-export requires --job and --out');
+        }
+        const file = path.resolve(ctx.cwd, opts.out);
+        const response = await client.get('/configExport' + query({ job: opts.job }));
+        const data = response.data;
+        if (!isApiOk(response, data) || typeof data?.yaml !== 'string') throw apiError(response, data);
+        if (fs.existsSync(file) && opts.force !== true) throw new Error('File exists. Use --force after reviewing it.');
+        atomicWrite(file, data.yaml, 0o600);
+        printJson(ctx.io, { job: data.jobFullName, file, dependencies: data.dependencies });
+        return EXIT_OK;
+    }
+    const body = {};
+    if (command === 'config-rollback') {
+        if (typeof opts.job !== 'string' || typeof opts.id !== 'string') throw new Error('Use --job and --id');
+        body.rollbackId = opts.id;
+    } else {
+        if (typeof opts.file !== 'string') throw new Error('config-import requires --file');
+        body.yaml = readTextFile(path.resolve(ctx.cwd, opts.file));
+    }
+    if (opts.job) body.jobFullName = opts.job;
+    if (opts.apply !== undefined) {
+        if (!/^[a-f0-9]{64}$/.test(opts.apply)) throw new Error('Run preview first, then pass --apply <previewHash>');
+        body.apply = true;
+        body.previewHash = opts.apply;
+    }
+    const result = await client.post('/configImport', body);
+    printJson(ctx.io, result.data);
+    return isApiOk(result, result.data) ? EXIT_OK : exitForResult(result.data, result) || EXIT_ERROR;
+}
+
 function usage() {
     return [
         'Usage: scriptsync <command> [options]',
         '',
         'Config: --config <path> (default .scriptsync.json or SCRIPTSYNC_CONFIG)',
         'Commands:',
+        '  config-backup   Export a set of jobs (--out <new directory> [--folder <folder>])',
+        '  config-restore  Preview a backup (--dir <directory> [--apply <previewHash>])',
+        '  config-history  List job backups (--job <name>)',
+        '  config-rollback Preview a previous job configuration (--job <name> --id <id> [--apply <previewHash>])',
+        '  config-export   Export full job YAML (--job <name> --out pipeline.yaml [--force])',
+        '  config-import   Preview YAML (--file pipeline.yaml [--job <target>]); --apply <previewHash> to write',
         '  init            Write config JSON (--url, --user, --api-token-env, --jobs-file; --force)',
         '  enroll          Exchange --code <code> --device-name <name> for a token saved in tokenFile (0600)',
         '  jobs            List jobs visible to the current credentials',
@@ -1624,6 +1752,12 @@ async function run(argv, options) {
         return EXIT_OK;
     }
     switch (command) {
+        case 'config-backup':
+        case 'config-restore':
+        case 'config-history':
+        case 'config-rollback':
+        case 'config-export':
+        case 'config-import': return cmdConfiguration(command, opts, ctx);
         case 'init': return cmdInit(opts, ctx);
         case 'enroll': return cmdEnroll(opts, ctx);
         case 'jobs': return cmdJobs(opts, ctx);

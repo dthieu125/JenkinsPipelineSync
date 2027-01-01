@@ -21,6 +21,16 @@ Sync Jenkins Pipeline scripts between **Jenkins** and **local files**:
 - Edit a script on Jenkins → the watcher **pulls** the change into the local file automatically.
 - If both sides changed → **conflict**: the watcher opens a VS Code diff (`code --diff`) for manual resolution (once per conflicting revision pair).
 
+### Full job configuration in 3.0.0
+
+The [3.0.0 build](dist/pipeline-script-sync-3.0.0.hpi) adds **Manage Jenkins → Script Sync → Full job configuration · Advanced** for administrators. The Download section above tracks published releases. Existing script-only workflows need no configuration changes.
+
+1. Load an inline or SCM Pipeline and download one YAML file. Review the file for secrets before committing it to Git.
+2. On the destination controller, install the required plugins, create the folder and provision credentials. Open the YAML, enter the target job name and select **Preview changes**.
+3. Check the plugin report and full diff before choosing **Apply preview**. Applying replaces the job configuration, including triggers and permissions. Only import trusted files. Existing jobs retain up to ten pre-update snapshots from this workflow.
+
+For batch backup, restore, parameter editing and credential ID mapping, see [the full configuration walkthrough](docs/USAGE.md#config-as-code). CLI users can run `node cli/scriptsync.js help` for the six `config-*` commands.
+
 **New in 2.3.0**
 
 - Open **Manage Jenkins → Script Sync** to review changes first, filter by job or folder, and return from a diff without losing the filter.
@@ -44,7 +54,7 @@ Sync Jenkins Pipeline scripts between **Jenkins** and **local files**:
 ## How it works
 
 ```text
-                         JENKINS CONTROLLER (plugin 2.3.0)
+                         JENKINS CONTROLLER (plugin 3.0.0)
   +----------------------------------------------------------------------------------+
   |  REST API  /script-sync-api/*                                                    |
   |    Admin (session or Basic user:API_TOKEN, Jenkins.ADMINISTER):                  |
@@ -133,7 +143,8 @@ Sync Jenkins Pipeline scripts between **Jenkins** and **local files**:
 ```
 pipeline-script-sync/            # Jenkins plugin source (Java 17, Jenkins >= 2.479.3)
 dist/
-  pipeline-script-sync-2.3.0.hpi # Prebuilt 2.3.0 plugin artifact (current)
+  pipeline-script-sync-3.0.0.hpi # Full configuration support
+  pipeline-script-sync-2.3.0.hpi # Script synchronization
   pipeline-script-sync-2.1.0.hpi # Prebuilt 2.1.0 plugin artifact
   pipeline-script-sync-2.0.0.hpi # Prebuilt 2.0.0 plugin artifact
   pipeline-script-sync-1.0.0.hpi # Prebuilt 1.0.0 plugin artifact (legacy installations)
@@ -146,17 +157,17 @@ watcher/
   config.sample.json             # Sample 2.0.0 device-token watcher configuration
   config.admin.sample.json       # Sample admin CLI configuration for export/import
 cli/
-  scriptsync.js                  # Cross-platform Node.js >= 18 CLI (zero dependencies, 2.3.0)
+  scriptsync.js                  # Cross-platform Node.js >= 18 CLI (zero dependencies, 3.0.0)
   bin/scriptsync                 # POSIX launcher
   bin/scriptsync.cmd             # Windows launcher
   scriptsync.config.example.json # Sample CLI config (env/token-file credentials)
   tests/scriptsync.test.js       # Node mock-server + helper tests
 vscode-extension/
-  package.json                   # Extension manifest/commands/settings (2.3.0)
+  package.json                   # Extension manifest/commands/settings (3.0.0)
   extension.js                   # Thin child_process wrapper around the CLI
   README.md                      # Extension setup/commands
 build.ps1 / build.bat            # Build scripts for the plugin
-docs/USAGE.md                    # Vietnamese usage guide
+docs/USAGE.md                    # English usage guide
 CHANGELOG.md                     # Release history
 LICENSE                          # MIT license
 README.md                        # This guide (English)
@@ -173,7 +184,7 @@ README.md                        # This guide (English)
 3. For an older installation, choose a [previous version](#download).
 4. Requirements:
    - Jenkins **≥ 2.479.3**
-   - The plugin depends on `workflow-job`, `workflow-cps`, and their Jenkins plugin dependencies. Jenkins normally resolves/installs them automatically from the Update Center when needed.
+   - Version 3.0.0 also requires `snakeyaml-api` 2.2-111.vc6598e30cc65 or later. The plugin depends on `workflow-job`, `workflow-cps`, and their Jenkins plugin dependencies. Jenkins normally resolves/installs them automatically from the Update Center when needed.
 
 ### Option B — Build from source
 
@@ -204,8 +215,8 @@ mvn -B clean package
 
 The build produces versioned artifacts:
 
-- `pipeline-script-sync/target/pipeline-script-sync-2.3.0.hpi` — upload this to Jenkins
-- `dist/pipeline-script-sync-2.3.0.hpi` — copied automatically by `build.ps1` / `build.bat`
+- `pipeline-script-sync/target/pipeline-script-sync-3.0.0.hpi` — upload this to Jenkins
+- `dist/pipeline-script-sync-3.0.0.hpi` — copied automatically by `build.ps1` / `build.bat`
 - `dist/pipeline-script-sync-1.0.0.hpi`, `dist/pipeline-script-sync-2.0.0.hpi`, and `dist/pipeline-script-sync-2.1.0.hpi` are kept unchanged; the build never deletes older artifacts in `dist/`.
 
 > The version comes from `pipeline-script-sync/pom.xml` (`<changelist>`). `build.ps1` / `build.bat` accepts `-SkipTests`, `-NoClean`, and `-NoDist`. Pass `-NoDist` if you do not want the build to update the file in `dist/`.
@@ -617,8 +628,10 @@ Combined with `code --diff` launched by the watcher during conflicts (or the 2.3
 
 ---
 
-## 8. Verification status (2.3.0)
+## 8. Verification status (3.0.0)
 
-Automated checks run for this release: full Maven test suite (144 tests run, 0 failures/errors, 1 pre-existing skip), Node CLI mock-server suite (`node --test cli/tests/scriptsync.test.js`, 10 tests), `node --check` for the CLI and VS Code extension, and PowerShell parse/simulation harness for the existing `watcher/` scripts.
+Automated checks run for this release: full Maven test suite (146 tests run, 0 failures/errors, 1 pre-existing skip), Node CLI mock-server suite (`node --test cli/tests/scriptsync.test.js`, 12 tests), `node --check` for the CLI and VS Code extension, and PowerShell parse/simulation harness for the existing `watcher/` scripts.
+
+Additional JenkinsRule checks cover configuration transfer, XML-backed parameters, trigger and build settings, rollback and the dashboard preview/apply flow. Real cross-controller migration with third-party parameter plugins remains unverified.
 
 Manual checks that **have not** been executed on a real Jenkins/Windows/VS Code environment remain explicitly pending: Phase A Task 29 (Windows PowerShell 5.1 + `mvn hpi:run` device onboarding wizard), Phase B Task 17 (real Jenkins manual checklist), and Phase C manual checks (real Jenkins scope/item-ACL flows, periodic drift task, merge UI in a browser, VS Code extension commands inside a real VS Code host, real Windows/macOS/Linux CLI execution against Jenkins). See [`docs/USAGE.md`](docs/USAGE.md) for the pending list.

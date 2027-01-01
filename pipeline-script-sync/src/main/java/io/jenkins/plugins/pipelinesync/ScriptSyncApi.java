@@ -160,6 +160,28 @@ public class ScriptSyncApi implements UnprotectedRootAction {
         respondJson(rsp, statusCodeFor(result), result);
     }
 
+    public void doConfigExport(StaplerRequest req, StaplerResponse rsp) throws IOException {
+        SyncActor actor = resolveActor(req, rsp);
+        if (actor == null || !requireAdmin(actor, rsp)) return;
+        rsp.setHeader("Cache-Control", "no-store");
+        JSONObject result = PipelineConfig.exportJob(req.getParameter("job"));
+        respondJson(rsp, statusCodeFor(result), result);
+    }
+
+    @POST
+    public void doConfigImport(StaplerRequest req, StaplerResponse rsp) throws IOException {
+        SyncActor actor = resolveActor(req, rsp);
+        if (actor == null || !requireAdmin(actor, rsp)) return;
+        rsp.setHeader("Cache-Control", "no-store");
+        try {
+            JSONObject body = readJson(req);
+            JSONObject result = PipelineConfig.prepare(body, booleanField(body, "apply", false));
+            respondJson(rsp, statusCodeFor(result), result);
+        } catch (ApiException e) {
+            respondError(rsp, e.status, e.code, "Invalid configuration request");
+        }
+    }
+
     /** POST /script-sync-api/report — record a local change. */
     @POST
     public void doReport(StaplerRequest req, StaplerResponse rsp) throws IOException {

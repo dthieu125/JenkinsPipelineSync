@@ -135,8 +135,19 @@ async function startMockServer() {
                     return true;
                 };
 
+                if (route === '/configExport' || route === '/configImport') {
+                    if (!requireBasic()) return;
+                    if (route === '/configExport') {
+                        json(200, { status: 'OK', jobFullName: q('job'), backups: [{ id: 'old' }], yaml: 'job: ' + q('job') + '\n' });
+                    } else if (body.apply && body.previewHash !== sha256(body.yaml || body.rollbackId)) {
+                        json(409, { status: 'CONFLICT' });
+                    } else {
+                        json(200, { status: body.apply ? 'APPLIED' : 'DRY_RUN', previewHash: sha256(body.yaml || body.rollbackId) });
+                    }
+                    return;
+                }
                 if (req.method === 'GET' && route === '/jobs') {
-                    if (!requireDevice() && !requireBasic()) {
+                    if (!(req.headers.authorization ? requireBasic() : requireDevice())) {
                         return;
                     }
                     json(200, { jobs: Object.keys(state.jobs).map((name) => jobState(name)) });
@@ -465,6 +476,63 @@ test('helper parseArgs, unifiedDiff, atomicWrite, and locks', () => {
         assert.ok(replaced);
         replaced.release();
     } finally {
+        rmrf(dir);
+    }
+});
+
+test('full configuration preview, apply and stale preview handling', async () => {
+    const server = await startMockServer();
+    const dir = tempDir();
+    try {
+        writeJson(path.join(dir, '.scriptsync.json'), adminConfig(server, dir));
+        const run = (...args) => runCli(args, { cwd: dir, env: { JENKINS_API_TOKEN: 'secret-api' } });
+        const file = 'pipeline.yaml';
+        assert.equal((await run('config-export', '--job', 'team/build', '--out', file)).status, 0);
+        assert.equal((await run('config-export', '--job', 'team/build', '--out', file)).status, 1);
+        const args = ['config-import', '--file', file, '--job', 'target'];
+        const plan = JSON.parse((await run(...args)).stdout);
+        assert.equal(plan.status, 'DRY_RUN');
+        assert.equal(server.state.requests.at(-1).body.jobFullName, 'target');
+        assert.equal((await run(...args, '--dry-run', '--apply', plan.previewHash)).status, 1);
+        assert.equal(server.state.requests.filter(r => r.body?.apply).length, 0);
+        assert.equal((await run(...args, '--apply', plan.previewHash)).status, 0);
+        fs.appendFileSync(path.join(dir, file), '# change');
+        assert.equal((await run(...args, '--apply', plan.previewHash)).status, 2);
+    } finally {
+        await server.close();
+        rmrf(dir);
+    }
+});
+
+test('batch backup and restore preflight every job and reject stale and unsafe manifests', async () => {
+    const server = await startMockServer();
+    const dir = tempDir();
+    try {
+        writeJson(path.join(dir, '.scriptsync.json'), adminConfig(server, dir));
+        const run = (...args) => runCli(args, { cwd: dir, env: { JENKINS_API_TOKEN: 'secret-api' } });
+        const backup = await run('config-backup', '--folder', 'team', '--out', 'saved');
+        assert.equal(backup.status, 0, backup.stderr);
+        const { entries } = JSON.parse(backup.stdout);
+        assert.deepEqual(entries.map(e => e.job), ['team/build', 'team/deploy']);
+        const args = ['config-restore', '--dir', 'saved'];
+        const plan = await run(...args);
+        assert.equal(plan.status, 0, plan.stderr);
+        assert.equal(server.state.requests.filter(r => r.body?.apply).length, 0);
+        const hash = JSON.parse(plan.stdout).previewHash;
+        assert.equal((await run(...args, '--apply', hash)).status, 0);
+        fs.appendFileSync(path.join(dir, 'saved', entries[1].file), 'change');
+        assert.equal((await run(...args, '--apply', hash)).status, 1);
+        assert.equal(server.state.requests.filter(r => r.body?.apply).length, 2);
+        entries[0].file = '../other.yaml';
+        writeJson(path.join(dir, 'saved', 'manifest.json'), { entries, failed: [] });
+        assert.equal((await run(...args)).status, 1);
+        const history = await run('config-history', '--job', 'team/build');
+        assert.equal(JSON.parse(history.stdout).backups[0].id, 'old');
+        const rollback = await run('config-rollback', '--job', 'team/build', '--id', 'old');
+        assert.equal(JSON.parse(rollback.stdout).status, 'DRY_RUN');
+        assert.equal(server.state.requests.at(-1).body.rollbackId, 'old');
+    } finally {
+        await server.close();
         rmrf(dir);
     }
 });

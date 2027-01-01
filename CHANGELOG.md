@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 3.0.0 — Full job configuration
+
+- Admins can download, edit, compare, apply and roll back a trusted job configuration from the Script Sync dashboard. Normal script synchronization remains separate.
+- Job YAML supports inline Groovy and SCM definitions, string, text, boolean and choice parameters, plugin-specific XML and exact XML value mappings. Requires the Jenkins SnakeYAML API plugin.
+- Review credentials, permissions and triggers before migrating a job. Export blocks known secret fields but cannot detect every custom value or literal in a script.
+
+### 2.7.0 — Backup and restore
+
+- Added per-job backups before configuration updates, previewed rollback and batch CLI backup and restore. A batch preflights all jobs but commits them individually.
+
+### 2.6.0 — YAML and Git review
+
+- Added YAML export and import, structured parameter editing and configuration diffs. A preview hash binds the submitted configuration to the job and its current state.
+
+### 2.5.0 — Plugin checks
+
+- Report plugin versions declared in XML. Stop on missing, inactive or older dependencies.
+
+### 2.4.0 — Full XML transport
+
+- Added administrator-only configuration export and preview-first import for standalone Pipeline jobs. Existing script-only endpoints retain their contracts.
+
 ## [2.3.0] - 2027-01-01
 
 - Review pending and stale changes at the top of Script Sync. Search by job or folder and return from a diff with filters intact.

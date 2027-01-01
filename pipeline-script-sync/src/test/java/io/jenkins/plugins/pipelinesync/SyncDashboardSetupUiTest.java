@@ -100,6 +100,30 @@ public class SyncDashboardSetupUiTest {
     }
 
     @Test
+    public void configurationEditorUsesPreviewBeforeWrite() throws Exception {
+        createJob("ui-copy-source");
+        JenkinsRule.WebClient wc = adminClient();
+        wc.setConfirmHandler((page, message) -> true);
+        HtmlPage page = wc.goTo("manage/script-sync/");
+        page.executeJavaScript("document.getElementById('pipeline-config').open=true;"
+                + "document.getElementById('config-job').value='ui-copy-source';"
+                + "document.getElementById('config-load').click()");
+        wc.waitForBackgroundJavaScript(3000);
+        assertTrue(page.getElementById("config-status").getTextContent(),
+                page.getElementById("config-status").getTextContent().startsWith("Loaded"));
+        page.executeJavaScript("document.getElementById('config-job').value='ui-copy-target';"
+                + "document.getElementById('config-preview').click()");
+        wc.waitForBackgroundJavaScript(3000);
+        assertNull(SyncService.findJob("ui-copy-target"));
+        assertTrue(page.getElementById("config-status").getTextContent(),
+                page.getElementById("config-diff").getTextContent().contains("pipeline.yaml"));
+        page.executeJavaScript("document.getElementById('config-apply').click()");
+        wc.waitForBackgroundJavaScript(3000);
+        assertEquals(page.getElementById("config-status").getTextContent(), INITIAL,
+                SyncService.currentScript(SyncService.findJob("ui-copy-target")));
+    }
+
+    @Test
     public void dashboardShowsEnrollmentSectionAndDeviceTable() throws Exception {
         HtmlPage page = adminClient().goTo("manage/script-sync/");
         assertNotNull(page.getFirstByXPath("//h2[normalize-space(.)='Device enrollment']"));
@@ -236,6 +260,8 @@ public class SyncDashboardSetupUiTest {
         assertNotNull(pending.getFormByName("prune"));
         assertNotNull(pending.getFirstByXPath("//a[contains(@href, '?status=ALL')]"));
 
+        assertNotNull(pending.getElementById("pipeline-config"));
+        assertNotNull(pending.getFirstByXPath("//button[@id='config-apply' and @disabled]"));
         assertTrue(pending.asNormalizedText().contains("Pending (1)"));
         HtmlPage match = wc.goTo("manage/script-sync/?status=PENDING&job=DEMO");
         assertNotNull(match.getFirstByXPath("//a[contains(@href, '/job/demo-ui/')]"));

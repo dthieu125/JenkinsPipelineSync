@@ -59,7 +59,7 @@ public final class SyncService {
     /** Hard cap of tracked changes to keep the config XML small. */
     public static final int MAX_TRACKED_CHANGES = 500;
 
-    private static final Object MUTATION_LOCK = new Object();
+    static final Object MUTATION_LOCK = new Object();
 
     private SyncService() {
     }
@@ -567,7 +567,7 @@ public final class SyncService {
     }
 
     /** Returns null when validation passes or is skipped; otherwise a VALIDATION_FAILED response. */
-    private static JSONObject validateScriptOrFail(String script, boolean skipValidation) {
+    static JSONObject validateScriptOrFail(String script, boolean skipValidation) {
         if (skipValidation) {
             return null;
         }

@@ -72,6 +72,126 @@ public class ImportApiTest {
         return job;
     }
 
+    private JSONObject config(String name) throws Exception {
+        return json(admin().getPage(new URL(r.getURL(), "script-sync-api/configExport?job=" + name)).getWebResponse());
+    }
+
+    @Test
+    public void configurationScmSecretsAndMapping() throws Exception {
+        WorkflowJob scm = r.createProject(WorkflowJob.class, "scm-config");
+        scm.setDefinition(new CpsScmFlowDefinition(new NullSCM(), "ci/Jenkinsfile"));
+        scm.save();
+        JSONObject exported = config("scm-config");
+        assertEquals(exported.toString(), "OK", exported.optString("status"));
+        String yaml = exported.getString("yaml");
+        assertTrue(yaml.contains("ci/Jenkinsfile"));
+        String route = "script-sync-api/configImport";
+        JSONObject request = new JSONObject().element("yaml", yaml).element("jobFullName", "copy-scm");
+        JSONObject plan = json(postAdmin(route, request));
+        assertEquals(plan.toString(), "DRY_RUN", plan.optString("status"));
+        request.element("apply", true).element("previewHash", plan.getString("previewHash"));
+        assertEquals("APPLIED", json(postAdmin(route, request)).getString("status"));
+        assertEquals("ci/Jenkinsfile", ((CpsScmFlowDefinition) SyncService.findJob("copy-scm").getDefinition()).getScriptPath());
+        assertEquals(400, postAdmin(route, new JSONObject().element("yaml", yaml + "\njob: duplicate\n")).getStatusCode());
+        assertEquals(400, postAdmin(route, new JSONObject().element("yaml", yaml)
+                .element("jobFullName", "missing-folder/job")).getStatusCode());
+        String withId = yaml.replace("</scm>", "<credentialsId>old-id</credentialsId></scm>");
+        if (withId.equals(yaml)) withId = yaml.replace("</definition>", "<credentialsId>old-id</credentialsId></definition>");
+        assertTrue(PipelineYaml.load(withId + "\nmappings:\n  credentialsId:\n    old-id: new-id\n")
+                .xml().contains("<credentialsId>new-id</credentialsId>"));
+
+        WorkflowJob sensitive = createJob("sensitive", INITIAL, true);
+        sensitive.addProperty(new hudson.model.ParametersDefinitionProperty(
+                new hudson.model.StringParameterDefinition("API_TOKEN", "fixture-value", "")));
+        sensitive.save();
+        JSONObject refused = config("sensitive");
+        assertEquals("UNSUPPORTED", refused.getString("status"));
+        assertFalse(refused.toString().contains("fixture-value"));
+        JenkinsRule.WebClient anon = r.createWebClient();
+        anon.setThrowExceptionOnFailingStatusCode(false);
+        WebRequest get = new WebRequest(new URL(r.getURL(), "script-sync-api/configExport?job=scm-config"), HttpMethod.GET);
+        get.setAdditionalHeader("X-Script-Sync-Token", enrollToken());
+        assertEquals(403, anon.getPage(get).getWebResponse().getStatusCode());
+    }
+
+    @Test
+    public void configurationRoundTrip() throws Exception {
+        WorkflowJob source = createJob("source", INITIAL, true);
+        source.addProperty(new hudson.model.ParametersDefinitionProperty(
+                new hudson.model.StringParameterDefinition("VERSION", "1.0", "Release version"),
+                new hudson.model.BooleanParameterDefinition("SKIP", false, "Skip tests"),
+                new hudson.model.FileParameterDefinition("ARTIFACT", "Opaque XML parameter"),
+                new hudson.model.TextParameterDefinition("NOTES", "line one\nline two", "Notes"),
+                new hudson.model.ChoiceParameterDefinition("ENV", new String[]{"dev", "prod"}, "Target")));
+        source.setDescription("Deploy");
+        source.setConcurrentBuild(false);
+        source.addTrigger(new hudson.triggers.TimerTrigger("0 4 1 1 *"));
+        source.save();
+        JSONObject bundle = config("source");
+        assertEquals(bundle.toString(), "OK", bundle.optString("status"));
+        String route = "script-sync-api/configImport";
+        assertTrue(bundle.getJSONObject("dependencies").getBoolean("ready"));
+        assertTrue(bundle.getJSONObject("dependencies").getJSONArray("plugins").size() >= 2);
+        JSONObject missing = new JSONObject().element("jobFullName", "copy")
+                .element("xml", bundle.getString("xml").replace("workflow-cps@", "absent-test-plugin@"));
+        JSONObject denied = json(postAdmin(route, missing));
+        assertEquals("UNSUPPORTED", denied.getString("status"));
+        assertFalse(denied.getJSONObject("dependencies").getBoolean("ready"));
+        assertNull(SyncService.findJob("copy"));
+        bundle.element("jobFullName", "copy");
+        JSONObject preview = json(postAdmin(route, bundle));
+        assertEquals(preview.toString(), "DRY_RUN", preview.optString("status"));
+        assertNull(SyncService.findJob("copy"));
+        bundle.element("previewHash", preview.getString("previewHash")).element("apply", true);
+        assertEquals("APPLIED", json(postAdmin(route, bundle)).getString("status"));
+        WorkflowJob copy = SyncService.findJob("copy");
+        assertEquals("Deploy", copy.getDescription());
+        assertEquals(INITIAL, SyncService.currentScript(copy));
+        var params = copy.getProperty(hudson.model.ParametersDefinitionProperty.class);
+        assertEquals(5, params.getParameterDefinitions().size());
+        assertTrue(params.getParameterDefinition("ARTIFACT") instanceof hudson.model.FileParameterDefinition);
+        assertEquals("line one\nline two", params.getParameterDefinition("NOTES").getDefaultParameterValue().getValue());
+        assertFalse(copy.isConcurrentBuild());
+        assertEquals("0 4 1 1 *", copy.getTriggers().values().iterator().next().getSpec());
+        assertEquals(409, postAdmin(route, bundle).getStatusCode());
+        String yaml = bundle.getString("yaml");
+        assertTrue(yaml, yaml.contains("type: choice"));
+        JSONObject edit = new JSONObject().element("jobFullName", "copy")
+                .element("yaml", yaml.replace("'1.0'", "'1.1'").replace("Deploy", "Revised"));
+        JSONObject plan = json(postAdmin(route, edit));
+        assertEquals(plan.toString(), "DRY_RUN", plan.getString("status"));
+        assertTrue(plan.getString("diff").contains("Revised"));
+        edit.element("apply", true).element("previewHash", plan.getString("previewHash"));
+        assertEquals("APPLIED", json(postAdmin(route, edit)).getString("status"));
+        assertEquals("Revised", copy.getDescription());
+        assertEquals("1.1", copy.getProperty(hudson.model.ParametersDefinitionProperty.class)
+                .getParameterDefinition("VERSION").getDefaultParameterValue().getValue());
+        assertEquals(400, postAdmin(route, new JSONObject().element("yaml", "!!java.util.Date {}")).getStatusCode());
+        JSONObject saved = config("copy");
+        String id = saved.getJSONArray("backups").getJSONObject(0).getString("id");
+        JSONObject undo = new JSONObject().element("jobFullName", "copy").element("rollbackId", id);
+        JSONObject rollbackPreview = json(postAdmin(route, undo));
+        assertEquals("DRY_RUN", rollbackPreview.getString("status"));
+        assertEquals("Revised", copy.getDescription());
+        undo.element("apply", true).element("previewHash", rollbackPreview.getString("previewHash"));
+        assertEquals("APPLIED", json(postAdmin(route, undo)).getString("status"));
+        assertEquals("Deploy", copy.getDescription());
+        assertEquals("1.0", copy.getProperty(hudson.model.ParametersDefinitionProperty.class)
+                .getParameterDefinition("VERSION").getDefaultParameterValue().getValue());
+        assertEquals(2, config("copy").getJSONArray("backups").size());
+        JSONObject same = json(postAdmin(route, new JSONObject().element("yaml", config("copy").getString("yaml"))));
+        assertEquals(same.toString(), "DRY_RUN", same.getString("status"));
+        assertFalse(same.getBoolean("changed"));
+        assertEquals("copy", same.getString("jobFullName"));
+        assertEquals(400, postAdmin(route, new JSONObject().element("jobFullName", "copy")
+                .element("rollbackId", "../config.xml")).getStatusCode());
+        assertEquals(400, postAdmin(route, new JSONObject().element("jobFullName", "copy")
+                .element("xml", "<!DOCTYPE x><flow-definition/>")).getStatusCode());
+        JenkinsRule.WebClient anon = r.createWebClient();
+        anon.setThrowExceptionOnFailingStatusCode(false);
+        assertEquals(403, post(anon, route, bundle, enrollToken()).getStatusCode());
+    }
+
     @Test
     public void dryRunUpdateAndCreateAndSkipMakeNoWrites() throws Exception {
         createJob("exist", INITIAL, false);

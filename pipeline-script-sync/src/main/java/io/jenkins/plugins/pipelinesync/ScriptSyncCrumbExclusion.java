@@ -27,7 +27,7 @@ public class ScriptSyncCrumbExclusion extends CrumbExclusion {
         if (contextPath != null && !contextPath.isEmpty() && path.startsWith(contextPath)) {
             path = path.substring(contextPath.length());
         }
-        if (path.startsWith(API_PREFIX)) {
+        if (path.startsWith(API_PREFIX) && !path.startsWith(API_PREFIX + "configImport")) {
             chain.doFilter(req, resp);
             return true;
         }

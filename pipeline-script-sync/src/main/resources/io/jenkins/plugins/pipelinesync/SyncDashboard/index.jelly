@@ -14,6 +14,33 @@
           <strong>${it.result}</strong> ${it.resultMessage}
         </div>
       </j:if>
+      <details id="pipeline-config" data-api="${rootURL}/script-sync-api">
+        <summary><strong>Full job configuration · Advanced</strong></summary>
+        <p>Export a Pipeline to YAML or preview a trusted configuration before applying it.
+          This replaces the entire job configuration, including triggers, permissions and plugin settings.
+          Review scripts and secrets before sharing files. Create destination folders first.</p>
+        <input id="config-crumb" type="hidden" name="${h.getCrumbRequestField()}" value="${h.getCrumb(request)}" />
+        <div class="script-sync-toolbar">
+          <label for="config-job">Job or target folder/job</label>
+          <input id="config-job" type="text" placeholder="team/deploy" class="jenkins-input" />
+          <button type="button" id="config-load" class="jenkins-button">Load job</button>
+          <button type="button" id="config-download" class="jenkins-button" disabled="disabled">Download YAML</button>
+          <label for="config-file">Open YAML</label>
+          <input id="config-file" type="file" accept=".yaml,.yml" />
+        </div>
+        <label for="config-text">Pipeline YAML</label>
+        <textarea id="config-text" class="jenkins-input" rows="14" spellcheck="false"></textarea>
+        <div class="script-sync-toolbar">
+          <button type="button" class="jenkins-button" id="config-preview">Preview changes</button>
+          <label for="config-history">Previous configurations</label>
+          <select id="config-history"><option value="">Load a job to list backups</option></select>
+          <button type="button" class="jenkins-button" id="config-undo" disabled="disabled">Preview rollback</button>
+          <button type="button" class="jenkins-button jenkins-button--primary" id="config-apply" disabled="disabled">Apply preview</button>
+        </div>
+        <p id="config-status" role="status"></p>
+        <pre id="config-diff" tabindex="0" aria-label="Dependencies and configuration diff"></pre>
+      </details>
+      <script src="${rootURL}/plugin/pipeline-script-sync/js/config.js" defer="defer"></script>
       <j:set var="tracked" value="${it.changes}" />
       <j:set var="visibleChanges" value="${it.filterChanges(tracked)}" />
       <h2>Review changes</h2>
