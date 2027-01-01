@@ -2,6 +2,9 @@
 
 ## Download
 
+<!-- Publish vX.Y.Z with pipeline-script-sync-X.Y.Z.hpi attached and mark it Latest.
+     If the HPI is uploaded later, run Actions → Update README downloads → Run workflow. -->
+
 **[⬇ Download Pipeline Script Sync 2.3.0 (.hpi)](https://github.com/dthieu125/JenkinsPipelineSync/releases/download/v2.3.0/pipeline-script-sync-2.3.0.hpi)** · [Release notes & SHA-256](https://github.com/dthieu125/JenkinsPipelineSync/releases/tag/v2.3.0) · [All releases](https://github.com/dthieu125/JenkinsPipelineSync/releases)
 
 Requires **Jenkins 2.479.3+** and **Java 17+**. Upload the HPI under **Manage Jenkins → Plugins → Advanced settings → Upload Plugin**. [Installation guide](#1-install-the-plugin-on-jenkins)
@@ -165,8 +168,8 @@ README.md                        # This guide (English)
 
 ### Option A — Install the prebuilt artifact (no build required)
 
-1. Download [pipeline-script-sync-2.3.0.hpi](https://github.com/dthieu125/JenkinsPipelineSync/releases/download/v2.3.0/pipeline-script-sync-2.3.0.hpi).
-2. In Jenkins: **Manage Jenkins → Plugins → Advanced settings → Deploy Plugin** (or **Upload Plugin**), choose `pipeline-script-sync-2.3.0.hpi`, and restart Jenkins if asked.
+1. [Download the latest HPI](#download).
+2. In Jenkins: **Manage Jenkins → Plugins → Advanced settings → Deploy Plugin** (or **Upload Plugin**), choose the downloaded HPI and restart Jenkins if asked.
 3. For an older installation, choose a [previous version](#download).
 4. Requirements:
    - Jenkins **≥ 2.479.3**
