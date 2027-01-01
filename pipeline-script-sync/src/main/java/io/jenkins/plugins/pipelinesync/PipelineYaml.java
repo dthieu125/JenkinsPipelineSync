@@ -36,6 +36,10 @@ final class PipelineYaml {
     private PipelineYaml() {}
 
     static String dump(String name, String xml) {
+        return encode(fields(name, xml));
+    }
+
+    private static Map<String, Object> fields(String name, String xml) {
         Element root = PipelineConfig.parse(xml);
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("apiVersion", VERSION);
@@ -62,6 +66,31 @@ final class PipelineYaml {
             script.setTextContent("");
         }
         data.put("configXml", serialize(root));
+        return data;
+    }
+
+    static net.sf.json.JSONObject files(String name, String xml) {
+        var data = fields(name, xml);
+        var files = new net.sf.json.JSONObject();
+        if (data.containsKey("script")) files.element("Jenkinsfile", data.remove("script"));
+        files.element("parameters.yaml", encode(Map.of("parameters", data.remove("parameters"))));
+        return files.element("config.yaml", encode(data));
+    }
+
+    static String combine(net.sf.json.JSONObject files, String job) {
+        Object config = decode(files.optString("config.yaml"));
+        Object parameters = decode(files.optString("parameters.yaml"));
+        if (!(config instanceof Map<?, ?> data) || !job.equals(data.get("job"))
+                || data.containsKey("script") || data.containsKey("parameters")
+                || !(parameters instanceof Map<?, ?> params) || params.size() != 1 || !params.containsKey("parameters"))
+            throw new IllegalArgumentException("Invalid folder configuration");
+        Map<Object,Object> result = new LinkedHashMap<>(data);
+        result.put("parameters", params.get("parameters"));
+        if (files.containsKey("Jenkinsfile")) result.put("script",files.getString("Jenkinsfile"));
+        return encode(result);
+    }
+
+    private static String encode(Object data) {
         DumperOptions options = new DumperOptions();
         options.setDefaultFlowStyle(DumperOptions.FlowStyle.BLOCK);
         options.setSplitLines(false);
@@ -98,7 +127,7 @@ final class PipelineYaml {
         return param;
     }
 
-    static Bundle load(String yaml) {
+    private static Object decode(String yaml) {
         LoaderOptions limits = new LoaderOptions();
         limits.setAllowDuplicateKeys(false);
         limits.setMaxAliasesForCollections(0);
@@ -111,6 +140,11 @@ final class PipelineYaml {
         } catch (RuntimeException ex) {
             throw new IllegalArgumentException("Invalid or unsafe YAML");
         }
+        return loaded;
+    }
+
+    static Bundle load(String yaml) {
+        Object loaded = decode(yaml);
         if (!(loaded instanceof Map<?, ?> data) || !VERSION.equals(data.get("apiVersion"))
                 || !(data.get("parameters") instanceof List<?> params))
             throw new IllegalArgumentException("Expected pipeline-sync/v1 and a parameters list");

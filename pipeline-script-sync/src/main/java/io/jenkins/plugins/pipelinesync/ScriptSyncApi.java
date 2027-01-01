@@ -182,6 +182,12 @@ public class ScriptSyncApi implements UnprotectedRootAction {
         if (actor == null || !requireAdmin(actor, rsp)) return;
         rsp.setHeader("Cache-Control", "no-store");
         JSONObject result = PipelineConfig.exportJob(req.getParameter("job"));
+        if ("true".equals(req.getParameter("folder")) && "OK".equals(result.optString("status"))) {
+            String name = result.getString("jobFullName");
+            result = new JSONObject().element("status","OK").element("jobFullName", name)
+                    .element("baseHash",result.getString("baseHash"))
+                    .element("files",PipelineYaml.files(name,result.getString("xml")));
+        }
         respondJson(rsp, statusCodeFor(result), result);
     }
 

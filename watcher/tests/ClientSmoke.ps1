@@ -7,10 +7,21 @@ try {
     $env:LOCALAPPDATA=$temp
     Copy-Item -LiteralPath $source -Destination $temp
     [IO.File]::WriteAllText("$temp\job.json",'{"job":"Backend/Test_App","url":"http://localhost/jenkins/"}')
-    function Read-Host { $temp }
+    function Read-Host { if ($args[0] -like 'Type APPLY*') {return 'APPLY'}; $temp }
     function Get-Credential { [pscredential]::new('tester',(ConvertTo-SecureString 'dummy' -AsPlainText -Force)) }
     $remoteText="echo 'hello'"
     function Invoke-RestMethod {
+        if ($request.Uri -match '/configExport') {
+            return @{jobFullName='Full'; baseHash=$mock.base; files=[pscustomobject]@{'config.yaml'='config';'parameters.yaml'=$mock.parameters;Jenkinsfile=$remoteText}}
+        }
+        if ($request.Uri -match '/configImport') {
+            $payload=$utf8.GetString($request.Body) | ConvertFrom-Json
+            if (!$payload.apply) { return @{status='DRY_RUN'; previewHash='checked'; diff='Changed VERSION'} }
+            if ($payload.previewHash -ne 'checked') {throw 'Missing preview'}
+            $mock.parameters=$payload.files.'parameters.yaml'
+            $mock.base='after'
+            return @{status='APPLIED'}
+        }
         if ($request.Uri -match '/pull\?') {
             return @{jobFullName='Backend/Test_App'; script=$remoteText; scriptHash=(Get-TextHash $remoteText)}
         }
@@ -19,7 +30,7 @@ try {
         $payload=$utf8.GetString($request.Body) | ConvertFrom-Json
         [IO.File]::WriteAllText("$temp\beat",$payload.links[0].state)
     }
-    & "$temp\client.ps1" -Setup
+    & "$temp\client.ps1" -Setup -ScriptOnly
     $folder="$temp\Backend\Test_App"
     foreach($file in "$folder\sync.bat","$temp\sync-all.bat","$temp\Backend\sync-all.bat","$temp\status.bat"){
         if(!(Test-Path -LiteralPath $file)){ throw "Missing $file" }
@@ -38,6 +49,19 @@ try {
     $remoteText="echo 'other'"
     Check-State Conflict
     if([IO.File]::ReadAllText("$folder\Jenkinsfile") -ne "echo 'local'"){throw 'Lost local edit'}
+    [IO.File]::WriteAllText("$temp\job.json",'{"job":"Full","url":"http://localhost/jenkins/"}')
+    $mock=@{base='before'}
+    $mock.parameters='VERSION'
+    & "$temp\client.ps1" -Setup
+    [IO.File]::WriteAllText("$temp\Full\parameters.yaml",'BUILD_NUMBER')
+    & "$temp\Full\.sync\client.ps1" -Once
+    if ($mock.base -ne 'before' -or [IO.File]::ReadAllText("$temp\beat") -ne 'Pending') {throw 'No preview'}
+    & "$temp\Full\.sync\client.ps1" -Once -Review
+    if ($mock.parameters -ne 'BUILD_NUMBER') {throw 'Configuration not applied'}
+    $mock.parameters='REMOTE'
+    $mock.base='updated'
+    & "$temp\Full\.sync\client.ps1" -Once
+    if ([IO.File]::ReadAllText("$temp\Full\parameters.yaml") -ne 'REMOTE') {throw 'Config pull failed'}
 } finally {
     $env:LOCALAPPDATA=$previous
     if ((Split-Path $temp -Parent) -eq [IO.Path]::GetTempPath().TrimEnd('\') -and (Split-Path $temp -Leaf) -match '^[\da-f-]{36}$') {

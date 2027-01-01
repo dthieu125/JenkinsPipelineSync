@@ -57,6 +57,11 @@ final class PipelineConfig {
         SyncService.checkAdminPermission();
         synchronized (SyncService.MUTATION_LOCK) {
             try {
+                if (body.has("files")) {
+                    if (body.has("xml") || body.has("yaml") || body.has("rollbackId"))
+                        return error("BAD_REQUEST", "Provide only folder files");
+                    body.element("yaml", PipelineYaml.combine(body.getJSONObject("files"), body.optString("jobFullName")));
+                }
                 PipelineYaml.Bundle bundle = body.has("yaml") ? PipelineYaml.load(body.getString("yaml")) : null;
                 String name = body.optString("jobFullName", bundle == null ? "" : bundle.name());
                 ModifiableTopLevelItemGroup parent = checkParent(name);
@@ -66,6 +71,8 @@ final class PipelineConfig {
                 String current = job == null ? "" : job.getConfigFile().asString();
                 if (job != null && !job.getFullName().equals(name)) return error("BAD_REQUEST", "Job name must match exactly");
                 String base = job == null ? "missing" : SyncService.scriptHash(current);
+                if (body.has("files") && (job == null || !base.equals(body.optString("baseHash"))))
+                    return error("CONFLICT", "The job changed since the last folder sync");
                 String xml = body.has("rollbackId") ? ConfigHistory.read(job, body.optString("rollbackId"))
                         : bundle == null ? body.optString("xml") : bundle.xml();
                 Element root = parse(xml);

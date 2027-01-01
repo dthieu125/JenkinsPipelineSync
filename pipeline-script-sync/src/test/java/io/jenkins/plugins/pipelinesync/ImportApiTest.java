@@ -42,6 +42,25 @@ public class ImportApiTest {
         return wc;
     }
 
+    @Test public void folderRoundTrip() throws Exception {
+        createJob("Test_App", "echo 'demo'", true);
+        String path = "script-sync-api/configExport?job=Test_App&folder=true";
+        JSONObject result = json(admin().getPage(new URL(r.getURL(),path)).getWebResponse());
+        JSONObject files = result.getJSONObject("files");
+        assertEquals("echo 'demo'", files.getString("Jenkinsfile"));
+        assertTrue(files.getString("config.yaml").contains("configXml"));
+        files.put("parameters.yaml","parameters:\n  - type: string\n    name: VERSION\n    default: '1.2'\n    trim: true\n    description: Test\n");
+        JSONObject request = new JSONObject().element("files",files).element("jobFullName","Test_App")
+                .element("baseHash",result.getString("baseHash"));
+        JSONObject preview = json(postAdmin("script-sync-api/configImport", request));
+        assertEquals(preview.toString(),"DRY_RUN",preview.optString("status"));
+        request.element("previewHash",preview.getString("previewHash")).element("apply",true);
+        assertEquals(200,postAdmin("script-sync-api/configImport", request).getStatusCode());
+        assertTrue(json(admin().getPage(new URL(r.getURL(),path)).getWebResponse())
+                .getJSONObject("files").getString("parameters.yaml").contains("VERSION"));
+        assertEquals(409,postAdmin("script-sync-api/configImport", request).getStatusCode());
+    }
+
     @Test public void windowsConnections() throws Exception {
         r.jenkins.createProject(WorkflowJob.class, "Test_App");
         JSONObject row = new JSONObject().element("folder","S:/pipeline/Test_App")
