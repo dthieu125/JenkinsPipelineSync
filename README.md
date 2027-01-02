@@ -5,11 +5,11 @@
 <!-- Publish vX.Y.Z with pipeline-script-sync-X.Y.Z.hpi attached and mark it Latest.
      If the HPI is uploaded later, run Actions → Update README downloads → Run workflow. -->
 
-**[⬇ Download Pipeline Script Sync 2.3.0 (.hpi)](https://github.com/dthieu125/JenkinsPipelineSync/releases/download/v2.3.0/pipeline-script-sync-2.3.0.hpi)** · [Release notes & SHA-256](https://github.com/dthieu125/JenkinsPipelineSync/releases/tag/v2.3.0) · [All releases](https://github.com/dthieu125/JenkinsPipelineSync/releases)
+**[⬇ Download Pipeline Script Sync 4.0.0 (.hpi)](https://github.com/dthieu125/JenkinsPipelineSync/releases/download/v4.0.0/pipeline-script-sync-4.0.0.hpi)** · [Release notes & SHA-256](https://github.com/dthieu125/JenkinsPipelineSync/releases/tag/v4.0.0) · [All releases](https://github.com/dthieu125/JenkinsPipelineSync/releases)
 
 Requires **Jenkins 2.479.3+** and **Java 17+**. Upload the HPI under **Manage Jenkins → Plugins → Advanced settings → Upload Plugin**. [Installation guide](#1-install-the-plugin-on-jenkins)
 
-**Previous versions** · [2.2.0 (.hpi)](https://raw.githubusercontent.com/dthieu125/JenkinsPipelineSync/v2.3.0/dist/pipeline-script-sync-2.2.0.hpi) · [2.1.0 (.hpi)](https://raw.githubusercontent.com/dthieu125/JenkinsPipelineSync/v2.3.0/dist/pipeline-script-sync-2.1.0.hpi) · [2.0.0 (.hpi)](https://raw.githubusercontent.com/dthieu125/JenkinsPipelineSync/v2.3.0/dist/pipeline-script-sync-2.0.0.hpi) · [1.0.0 (.hpi)](https://raw.githubusercontent.com/dthieu125/JenkinsPipelineSync/v2.3.0/dist/pipeline-script-sync-1.0.0.hpi)
+**Previous versions** · [2.3.0 (.hpi)](https://github.com/dthieu125/JenkinsPipelineSync/releases/download/v2.3.0/pipeline-script-sync-2.3.0.hpi) · [2.2.0 (.hpi)](https://raw.githubusercontent.com/dthieu125/JenkinsPipelineSync/v2.3.0/dist/pipeline-script-sync-2.2.0.hpi) · [2.1.0 (.hpi)](https://raw.githubusercontent.com/dthieu125/JenkinsPipelineSync/v2.3.0/dist/pipeline-script-sync-2.1.0.hpi) · [2.0.0 (.hpi)](https://raw.githubusercontent.com/dthieu125/JenkinsPipelineSync/v2.3.0/dist/pipeline-script-sync-2.0.0.hpi) · [1.0.0 (.hpi)](https://raw.githubusercontent.com/dthieu125/JenkinsPipelineSync/v2.3.0/dist/pipeline-script-sync-1.0.0.hpi)
 
 ## Windows quick start for 4.0.0
 
