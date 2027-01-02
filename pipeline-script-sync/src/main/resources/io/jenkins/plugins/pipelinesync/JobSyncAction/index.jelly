@@ -3,15 +3,50 @@
 <j:jelly xmlns:j="jelly:core" xmlns:l="/lib/layout" xmlns:f="/lib/form">
   <l:layout title="Pipeline Sync">
     <l:main-panel>
-      <h1>Pipeline Sync · ${it.name}</h1>
-      <ol>
-        <li>Extract the ZIP on Windows and run <code>setup.bat</code>. Check the controller URL.</li>
-        <li>Choose a private root such as <code>S:\pipeline</code>. The client adds <code>\${it.name}</code> automatically.</li>
-        <li>Enter your Jenkins user ID and API token. Administrators get the full configuration. Other users get the inline script.</li>
-        <li>Run <code>sync.bat</code> in the new folder. Review mode is on by default.</li>
-      </ol>
-      <a class="jenkins-button jenkins-button--primary" href="download">Download Sync Package</a>
-      <a class="jenkins-button" href="${rootURL}/pipeline-sync/">All connections</a>
+      <link rel="stylesheet" href="${rootURL}/plugin/pipeline-script-sync/css/script-sync.css"/>
+      <div class="ps-page">
+      <header class="ps-head">
+        <div><span class="ps-kicker">Pipeline Sync</span><h1>${it.name}</h1></div>
+        <a class="jenkins-button" href="${rootURL}/pipeline-sync/">All connections</a>
+      </header>
+      <div class="ps-grid">
+        <section class="ps-card">
+          <span class="ps-kicker">Windows · Linux</span>
+          <h2>Sync a local folder</h2>
+          <p>Extract the ZIP and run <code>./setup.ps1</code> in PowerShell. Select a private parent folder and sign in with a Jenkins API token.</p>
+          <p>Run <code>./sync.ps1</code> in the job folder. On Linux, use <code>pwsh ./sync.ps1</code>.</p>
+          <p><strong>Admins</strong> start in Auto mode for script edits. Use <code>./setup.ps1 -InitialMode Review</code> to require approval. Full job changes always require confirmation.</p>
+          <a class="jenkins-button jenkins-button--primary" href="download">Download Sync Package</a>
+        </section>
+        <j:if test="${it.administrator}">
+          <j:set var="export" value="${it.exportSettings}"/>
+          <section class="ps-card">
+            <span class="ps-kicker">Jenkins agent · One way</span>
+            <h2>Export Jenkinsfile</h2>
+            <p>Choose a trusted agent. Jenkins overwrites this file under its remote root on script changes. Local edits never return to Jenkins.</p>
+            <code>${it.destination}</code>
+            <j:if test="${export.node != null}">
+              <p>Target <strong>${export.node}</strong> · Last export ${export.time == null ? 'Waiting for agent' : export.time}</p>
+            </j:if>
+            <j:if test="${it.inline}">
+              <f:form method="post" action="exportAgent" name="export-agent">
+                <label>Agent <select class="jenkins-select" name="node" required="required">
+                  <option value="">Select an agent</option>
+                  <j:forEach var="agent" items="${it.agents}"><option value="${agent}">${agent}</option></j:forEach>
+                </select></label>
+                <button type="submit" class="jenkins-button jenkins-button--primary">Enable export</button>
+              </f:form>
+            </j:if>
+            <j:if test="${not it.inline}"><p>Only inline scripts can be exported. SCM jobs use their repository.</p></j:if>
+            <j:if test="${export.node != null}">
+              <f:form method="post" action="exportAgent" name="stop-export">
+                <input type="hidden" name="node" value=""/>
+                <button class="jenkins-button" type="submit">Stop export and keep file</button>
+              </f:form>
+            </j:if>
+          </section>
+        </j:if>
+      </div>
       <h2>Linked folders</h2>
       <j:set var="links" value="${it.connections}"/>
       <j:if test="${empty links}"><p>No registered folders yet.</p></j:if>
@@ -33,6 +68,7 @@
           <j:otherwise>Ask an administrator to review the three-way merge in Script Sync.</j:otherwise>
         </j:choose>
       </j:forEach>
+      </div>
     </l:main-panel>
   </l:layout>
 </j:jelly>

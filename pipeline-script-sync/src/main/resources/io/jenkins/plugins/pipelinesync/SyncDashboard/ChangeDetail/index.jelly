@@ -4,7 +4,11 @@
   <l:layout title="Script Sync - ${it.change.jobFullName}" permission="hudson.model.Hudson.ADMINISTER">
     <l:main-panel>
       <link rel="stylesheet" href="${rootURL}/plugin/pipeline-script-sync/css/script-sync.css" />
-      <h1>Change for job: ${it.change.jobFullName}</h1>
+      <div class="ps-page">
+      <header class="ps-head">
+        <div><span class="ps-kicker">Script review</span><h1>${it.change.jobFullName}</h1></div>
+        <a class="jenkins-button" href="${rootURL}/manage/script-sync/${it.listQuery}">Back to list</a>
+      </header>
       <j:if test="${it.result != ''}">
         <div class="script-sync-alert ${it.resultClass}">
           <strong>${it.result}</strong> ${it.resultMessage}
@@ -29,13 +33,14 @@
         </p>
       </j:if>
       <j:if test="${not it.actionable}">
-        <p><em>This change is no longer actionable. Push/Dismiss buttons are disabled.</em></p>
+        <p><em>This change is no longer actionable. The saved comparison is read-only.</em></p>
       </j:if>
 
+      <j:if test="${it.diffAvailable}">
       <h2>Side-by-side diff</h2>
       <table class="script-sync-diff" width="100%">
         <thead>
-          <tr><th>Jenkins</th><th>Local (proposed)</th></tr>
+          <tr><th>Before</th><th>${it.change.status.name() == 'APPLIED' ? 'Applied' : 'Proposed'}</th></tr>
         </thead>
         <tbody>
           <j:forEach var="row" items="${it.sideBySide}">
@@ -63,6 +68,10 @@
 
       <h2>Unified diff</h2>
       <pre class="script-sync-unified">${it.unified}</pre>
+      </j:if>
+      <j:if test="${not it.diffAvailable}">
+        <p class="script-sync-alert">Diff unavailable. One or both script revisions are no longer in history.</p>
+      </j:if>
 
       <j:if test="${it.actionable and it.threeWayAvailable}">
         <section class="script-sync-merge">
@@ -130,7 +139,7 @@
               Skip script validation (admin override)
             </label>
             <button type="submit" class="jenkins-button jenkins-button--primary"
-                    onclick="return confirm('Push this script to Jenkins?');">Push to Jenkins</button>
+                    onclick="return confirm('Apply this script to the job?');">Apply script to this job</button>
           </f:form>
           <f:form method="post" action="dismiss" name="dismiss" class="script-sync-inline-form">
             <input type="hidden" name="${h.getCrumbRequestField()}" value="${h.getCrumb(request)}" />
@@ -139,6 +148,7 @@
           </f:form>
         </j:if>
         <a class="jenkins-button" href="${rootURL}/manage/script-sync/${it.listQuery}">Back to list</a>
+      </div>
       </div>
     </l:main-panel>
   </l:layout>

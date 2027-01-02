@@ -5,21 +5,21 @@
 <!-- Publish vX.Y.Z with pipeline-script-sync-X.Y.Z.hpi attached and mark it Latest.
      If the HPI is uploaded later, run Actions → Update README downloads → Run workflow. -->
 
-**[⬇ Download Pipeline Script Sync 4.0.0 (.hpi)](https://github.com/dthieu125/JenkinsPipelineSync/releases/download/v4.0.0/pipeline-script-sync-4.0.0.hpi)** · [Release notes & SHA-256](https://github.com/dthieu125/JenkinsPipelineSync/releases/tag/v4.0.0) · [All releases](https://github.com/dthieu125/JenkinsPipelineSync/releases)
+**[⬇ Download Pipeline Script Sync 4.0.0 (.hpi)](https://github.com/dthieu125/JenkinsPipelineSync/releases/download/v4.0.0/pipeline-script-sync-4.1.0.hpi)** · [Release notes & SHA-256](https://github.com/dthieu125/JenkinsPipelineSync/releases/tag/v4.0.0) · [All releases](https://github.com/dthieu125/JenkinsPipelineSync/releases)
 
 Requires **Jenkins 2.479.3+** and **Java 17+**. Upload the HPI under **Manage Jenkins → Plugins → Advanced settings → Upload Plugin**. [Installation guide](#1-install-the-plugin-on-jenkins)
 
 **Previous versions** · [2.3.0 (.hpi)](https://github.com/dthieu125/JenkinsPipelineSync/releases/download/v2.3.0/pipeline-script-sync-2.3.0.hpi) · [2.2.0 (.hpi)](https://raw.githubusercontent.com/dthieu125/JenkinsPipelineSync/v2.3.0/dist/pipeline-script-sync-2.2.0.hpi) · [2.1.0 (.hpi)](https://raw.githubusercontent.com/dthieu125/JenkinsPipelineSync/v2.3.0/dist/pipeline-script-sync-2.1.0.hpi) · [2.0.0 (.hpi)](https://raw.githubusercontent.com/dthieu125/JenkinsPipelineSync/v2.3.0/dist/pipeline-script-sync-2.0.0.hpi) · [1.0.0 (.hpi)](https://raw.githubusercontent.com/dthieu125/JenkinsPipelineSync/v2.3.0/dist/pipeline-script-sync-1.0.0.hpi)
 
-## Windows quick start for 4.0.0
+## PowerShell and agent setup in 4.1.0
 
-The download above tracks published releases. To test this source version, build the HPI first.
+The Download section tracks published releases. Build the HPI to test newer source changes.
 
-1. Open **Job → Pipeline Sync → Download Sync Package** and extract the ZIP.
-2. Run **setup.bat**, enter a private parent folder such as `S:\pipeline` and sign in with your Jenkins user ID and API token.
-3. Run **sync.bat** inside the job folder, or **sync-all.bat** at the root. Open **Home → Pipeline Sync** to see connections.
+1. Open **Job → Pipeline Sync → Download Sync Package**. Extract the job-named ZIP and run `./setup.ps1` in PowerShell. Linux users can run `pwsh ./setup.ps1`.
+2. Enter a private parent directory, your Jenkins user ID and an API token. Admins default to **Auto** for script edits. Pass `-InitialMode Review` during setup to require approval.
+3. Run `./sync.ps1` in a job folder or `./sync.ps1 -All` at the root. See the [PowerShell guide](docs/USAGE.md#quick-start).
 
-Read the [Windows quick start](docs/USAGE.md#windows-quick-start-for-an-existing-job-400) before enabling automatic script writes. Full configuration sync requires administrator access and explicit confirmation.
+For a one-way copy, admins can select an [agent](docs/USAGE.md#agent-export) on the job page. Only the inline script is exported.
 
 ## Overview
 
@@ -33,7 +33,7 @@ Sync Jenkins Pipeline scripts between **Jenkins** and **local files**:
 
 ### Full job configuration in 3.0.0
 
-The [3.0.0 build](dist/pipeline-script-sync-4.0.0.hpi) adds **Manage Jenkins → Script Sync → Full job configuration · Advanced** for administrators. The Download section above tracks published releases. Existing script-only workflows need no configuration changes.
+Version 3.0.0 introduced **Manage Jenkins → Script Sync → Full job configuration · Advanced** for administrators. The Download section above tracks published releases. Existing script-only workflows need no configuration changes.
 
 1. Load an inline or SCM Pipeline and download one YAML file. Review the file for secrets before committing it to Git.
 2. On the destination controller, install the required plugins, create the folder and provision credentials. Open the YAML, enter the target job name and select **Preview changes**.
@@ -64,7 +64,7 @@ For batch backup, restore, parameter editing and credential ID mapping, see [the
 ## How it works
 
 ```text
-                         JENKINS CONTROLLER (plugin 4.0.0)
+                         JENKINS CONTROLLER (plugin 4.1.0)
   +----------------------------------------------------------------------------------+
   |  REST API  /script-sync-api/*                                                    |
   |    Admin (session or Basic user:API_TOKEN, Jenkins.ADMINISTER):                  |
@@ -133,7 +133,7 @@ For batch backup, restore, parameter editing and credential ID mapping, see [the
 ### End-to-end flows
 
 1. **One-time device setup.** Admin opens **Manage Jenkins → Script Sync**, generates a one-time enrollment code, and runs `watcher/setup.ps1`. The wizard posts the code to `/script-sync-api/enroll`, receives a device token once, encrypts it with Windows DPAPI into `<config>.token`, and writes `config.json`. Existing 1.0.0 configs with `UserId` + `ApiTokenEnv` still work (legacy Basic auth).
-2. **Local edit → review → apply.** `watcher.ps1` detects a local `.groovy` edit and calls `POST /report`. Jenkins creates/refreshes a `PendingChange` for review. Admin opens the dashboard change detail (side-by-side + unified diff) and clicks **Push to Jenkins** (or API `POST /push`) or **Dismiss**. Push validates the script first; valid scripts are applied, pending changes reconciled, and a history version recorded. Errors show `VALIDATION_FAILED` and leave the change actionable.
+2. **Local edit → review → apply.** `watcher.ps1` detects a local `.groovy` edit and calls `POST /report`. Jenkins creates/refreshes a `PendingChange` for review. Admin opens the dashboard change detail (side-by-side + unified diff) and clicks **Apply script to this job** (or API `POST /push`) or **Dismiss**. Push validates the script first; valid scripts are applied, pending changes reconciled, and a history version recorded. Errors show `VALIDATION_FAILED` and leave the change actionable.
 3. **Jenkins-side edit → local pull.** If Jenkins changes first, the watcher detects the hash difference and calls `GET /pull`, then updates the local file (keeping its UTF-8 BOM). Watcher never silently overwrites a differing local edit.
 4. **Conflict.** If both local and Jenkins scripts changed, the watcher marks a conflict and opens `code --diff` once per revision pair for manual resolution. It does not push automatically.
 5. **Bulk export/import.** `export.ps1` pages through `GET /export`, writes all inline jobs as nested `.groovy` files plus `script-sync-export.json`, and reports non-inline jobs as `unsupported`. `import.ps1` walks a source folder, applies the manifest mapping (or derives job names from relative paths), optionally checks `-DryRun`, and sends each file to `POST /import`. Only existing inline jobs update by default; `-CreateMissing` creates missing jobs only inside existing folders with sandbox `true`.
@@ -153,7 +153,7 @@ For batch backup, restore, parameter editing and credential ID mapping, see [the
 ```
 pipeline-script-sync/            # Jenkins plugin source (Java 17, Jenkins >= 2.479.3)
 dist/
-  pipeline-script-sync-4.0.0.hpi # Full configuration support
+  pipeline-script-sync-4.1.0.hpi # Full configuration support
   pipeline-script-sync-2.3.0.hpi # Script synchronization
   pipeline-script-sync-2.1.0.hpi # Prebuilt 2.1.0 plugin artifact
   pipeline-script-sync-2.0.0.hpi # Prebuilt 2.0.0 plugin artifact
@@ -225,8 +225,8 @@ mvn -B clean package
 
 The build produces versioned artifacts:
 
-- `pipeline-script-sync/target/pipeline-script-sync-4.0.0.hpi` — upload this to Jenkins
-- `dist/pipeline-script-sync-4.0.0.hpi` — copied automatically by `build.ps1` / `build.bat`
+- `pipeline-script-sync/target/pipeline-script-sync-4.1.0.hpi` — upload this to Jenkins
+- `dist/pipeline-script-sync-4.1.0.hpi` — copied automatically by `build.ps1` / `build.bat`
 - `dist/pipeline-script-sync-1.0.0.hpi`, `dist/pipeline-script-sync-2.0.0.hpi`, and `dist/pipeline-script-sync-2.1.0.hpi` are kept unchanged; the build never deletes older artifacts in `dist/`.
 
 > The version comes from `pipeline-script-sync/pom.xml` (`<changelist>`). `build.ps1` / `build.bat` accepts `-SkipTests`, `-NoClean`, and `-NoDist`. Pass `-NoDist` if you do not want the build to update the file in `dist/`.
@@ -491,7 +491,7 @@ node cli/scriptsync.js watch --once                     # or run continuously
 
 1. Edit `deploy.groovy` in `WatchFolder` → the watcher prints `[report]` → Jenkins shows a red banner (to admins): *"N local pipeline script change(s) awaiting review"*.
 2. Open **Manage Jenkins → Script Sync**. Each row shows the job, status (`PENDING` / `STALE` / `APPLIED` / `DISMISSED`), reporter, formatted time, local file and a **View diff** link. You can filter by status and prune expired terminal entries.
-3. Click **View diff** to inspect the side-by-side diff and unified diff, then click **Push to Jenkins** or **Dismiss**. Both actions require confirmation, use a CSRF crumb, and show the result (`APPLIED`, `STALE`, `NOT_ACTIONABLE`, `VALIDATION_FAILED`, `ERROR`, `DISMISSED`, ...) on the page.
+3. Click **View diff** to inspect the side-by-side diff and unified diff, then click **Apply script to this job** or **Dismiss**. Both actions require confirmation, use a CSRF crumb, and show the result (`APPLIED`, `STALE`, `NOT_ACTIONABLE`, `VALIDATION_FAILED`, `ERROR`, `DISMISSED`, ...) on the page.
 4. **Push is rejected safely (`STALE`)** if the Jenkins script changed after the change was reported — the diff is recomputed against the latest script so neither side silently loses changes.
 5. **Validation runs before apply.** Invalid Groovy/CPS or Declarative scripts return `422 VALIDATION_FAILED` with line/column details, stay actionable, and are not recorded in history. Admins can tick **Skip script validation (admin override)** on the change detail when they intentionally need to bypass validation.
 6. Successful pushes record a `ScriptVersion` (`actor` = authenticated admin) and reconcile pending changes; the dashboard's **Version history** section links each job to `/manage/script-sync/history/?job=<job>` for diffs and rollback.

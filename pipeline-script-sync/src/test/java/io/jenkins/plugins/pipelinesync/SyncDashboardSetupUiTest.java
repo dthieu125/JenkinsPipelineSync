@@ -275,9 +275,15 @@ public class SyncDashboardSetupUiTest {
         HtmlForm pushForm = detail.getFormByName("push");
         assertNotNull(pushForm);
         HtmlElement pushButton = pushForm.getFirstByXPath(".//button[@type='submit']");
+        assertEquals("Apply script to this job",pushButton.asNormalizedText());
         HtmlPage afterPush = pushButton.click();
         assertEquals("APPLIED", PluginImpl.get().get(id).getStatus().name());
         assertNotNull(afterPush);
+        var revisited = wc.goTo("manage/script-sync/change/" + id + "/");
+        HtmlElement unified = revisited.getFirstByXPath("//pre[@class='script-sync-unified']");
+        assertNotNull(unified);
+        assertTrue(unified.getTextContent().contains("v1"));
+        assertTrue(unified.getTextContent().contains("v2"));
         assertNotNull("change detail shows the applied alert",
                 afterPush.getFirstByXPath("//div[contains(@class, 'script-sync-alert-applied')]"));
         assertNotNull("change detail maps the STALE result",

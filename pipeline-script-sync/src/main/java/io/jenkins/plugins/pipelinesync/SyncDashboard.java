@@ -650,8 +650,23 @@ public class SyncDashboard extends ManagementLink {
             return PluginImpl.isActionable(change);
         }
 
+        // Terminal changes release their text. Look up exact revisions, never today's job.
+        private String snapshot(String text, String hash) {
+            if (text != null || hash == null) return text;
+            PluginImpl store = PluginImpl.get();
+            if (store == null) return null;
+            for (ScriptVersion version : store.listHistory(change.getJobFullName())) {
+                if (hash.equals(version.getScriptHash())) return version.getScript();
+            }
+            return null;
+        }
+
+        private String before() { return snapshot(change.getOldScript(), change.getBaseHash()); }
+        private String after() { return snapshot(change.getProposedScript(), change.getProposedHash()); }
+        public boolean isDiffAvailable() { return before() != null && after() != null; }
+
         public List<DiffService.SideBySideRow> getSideBySide() {
-            return DiffService.sideBySide(change.getOldScript(), change.getProposedScript());
+            return DiffService.sideBySide(before(), after());
         }
 
         private String remoteScript() {
@@ -712,7 +727,7 @@ public class SyncDashboard extends ManagementLink {
 
         public String getUnified() {
             return String.join("\n", DiffService.unifiedDiff(
-                    change.getOldScript(), change.getProposedScript(), 3));
+                    before(), after(), 3));
         }
 
         public String getResult() {

@@ -67,6 +67,27 @@ public final class JobSyncAction implements Action {
         rsp.sendRedirect(".");
     }
 
+    public boolean isAdministrator() { return Jenkins.get().hasPermission(Jenkins.ADMINISTER); }
+    public boolean isInline() { job.checkPermission(Item.READ); return SyncService.currentScript(job) != null; }
+    public List<String> getAgents() { return AgentExport.nodes(); }
+    public String getDestination() { return AgentExport.destination(job); }
+    public JSONObject getExportSettings() throws IOException {
+        Jenkins.get().checkPermission(Jenkins.ADMINISTER);
+        return AgentExport.read(job);
+    }
+
+    @POST
+    public void doExportAgent(@QueryParameter String node, StaplerResponse2 rsp) throws IOException, InterruptedException {
+        Jenkins.get().checkPermission(Jenkins.ADMINISTER);
+        if (node == null) { rsp.sendError(400); return; }
+        try {
+            AgentExport.configure(job,node);
+            rsp.sendRedirect(".");
+        } catch (IllegalArgumentException ex) {
+            rsp.sendError(400,"Select an existing agent for an inline job");
+        }
+    }
+
     public void doDownload(StaplerResponse2 rsp) throws IOException {
         job.checkPermission(Item.READ);
         String url = Jenkins.get().getRootUrl();
@@ -75,19 +96,20 @@ public final class JobSyncAction implements Action {
             return;
         }
         rsp.setContentType("application/zip");
-        rsp.setHeader("Content-Disposition","attachment; filename=pipeline-sync.zip");
+        String filename = job.getName() + ".zip";
+        String encoded = java.net.URLEncoder.encode(filename, StandardCharsets.UTF_8).replace("+","%20");
+        rsp.setHeader("Content-Disposition","attachment; filename=\"" + filename.replaceAll("[^A-Za-z0-9._ -]", "_")
+                + "\"; filename*=UTF-8''" + encoded);
         rsp.setHeader("Cache-Control","no-store");
         try (var input = JobSyncAction.class.getResourceAsStream("client.ps1");
                 var zip = new ZipOutputStream(rsp.getOutputStream())) {
-            if (input == null) throw new IOException("Windows client missing");
-            zip.putNextEntry(new ZipEntry("client.ps1"));
+            if (input == null) throw new IOException("PowerShell client missing");
+            zip.putNextEntry(new ZipEntry("setup.ps1"));
             input.transferTo(zip);
             zip.putNextEntry(new ZipEntry("job.json"));
             zip.write(new JSONObject().element("job", getName()).element("url",url)
                     .toString().getBytes(StandardCharsets.UTF_8));
-            zip.putNextEntry(new ZipEntry("setup.bat"));
-            zip.write(("@echo off\r\npowershell.exe -NoProfile -File \"%~dp0client.ps1\" -Setup\r\npause\r\n")
-                    .getBytes(StandardCharsets.US_ASCII));
+
         }
     }
 

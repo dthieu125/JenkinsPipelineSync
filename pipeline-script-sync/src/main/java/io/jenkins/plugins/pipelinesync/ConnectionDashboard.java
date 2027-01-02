@@ -121,6 +121,21 @@ public final class ConnectionDashboard implements RootAction {
         rsp.sendRedirect(".");
     }
 
+    public List<JSONObject> getAgentExports() throws IOException {
+        Jenkins.get().checkPermission(Jenkins.ADMINISTER);
+        List<JSONObject> exports = new java.util.ArrayList<>();
+        for (WorkflowJob job : Jenkins.get().getAllItems(WorkflowJob.class)) {
+            JSONObject data = AgentExport.read(job);
+            if (!data.has("node")) continue;
+            var agent = Jenkins.get().getComputer(data.getString("node"));
+            exports.add(new JSONObject().element("job",job.getFullName()).element("url",job.getUrl())
+                    .element("node",data.getString("node")).element("path",AgentExport.destination(job))
+                    .element("connection",agent != null && agent.isOnline() ? "Online" : "Offline")
+                    .element("time",data.optString("time","Waiting for export")));
+        }
+        return exports;
+    }
+
     public synchronized List<JSONObject> getRows() throws IOException {
         Jenkins.get().checkPermission(Jenkins.READ);
         List<JSONObject> rows = new java.util.ArrayList<>();

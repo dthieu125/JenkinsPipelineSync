@@ -4,11 +4,25 @@
   <l:layout title="Script Sync" permission="hudson.model.Hudson.ADMINISTER">
     <l:main-panel>
       <link rel="stylesheet" href="${rootURL}/plugin/pipeline-script-sync/css/script-sync.css" />
-      <h1>Script Sync</h1>
-      <p>
-        Local pipeline script changes reported by the watcher. Push applies the
-        proposed script to the Jenkins job; Dismiss drops the entry.
-      </p>
+      <div class="ps-page">
+      <j:set var="tracked" value="${it.changes}" />
+      <header class="ps-head">
+        <div><span class="ps-kicker">Pipeline Sync · Administration</span>
+          <h1>Script Sync</h1><p>Review edits, manage devices and recover previous scripts.</p>
+        </div>
+        <a class="jenkins-button" href="${rootURL}/pipeline-sync/">View connections</a>
+      </header>
+      <div class="ps-metrics">
+        <a href="?status=PENDING"><span>Pending review</span><strong>${it.countStatus(tracked, 'PENDING')}</strong></a>
+        <a href="?status=STALE"><span>Needs merge</span><strong>${it.countStatus(tracked, 'STALE')}</strong></a>
+        <a href="?status=APPLIED"><span>Applied</span><strong>${it.countStatus(tracked, 'APPLIED')}</strong></a>
+        <a href="#drift"><span>Drift alerts</span><strong>${it.unacknowledgedDriftCount}</strong></a>
+      </div>
+      <nav class="ps-nav" aria-label="Script Sync sections">
+        <a href="#review">Review changes</a><a href="#enrollment">Device enrollment</a>
+        <a href="#history">Version history</a><a href="#drift">Snapshots and drift</a>
+        <a href="#pipeline-config">Job configuration</a>
+      </nav>
       <j:if test="${it.result != ''}">
         <div class="script-sync-alert ${it.resultClass}">
           <strong>${it.result}</strong> ${it.resultMessage}
@@ -41,21 +55,18 @@
         <pre id="config-diff" tabindex="0" aria-label="Dependencies and configuration diff"></pre>
       </details>
       <script src="${rootURL}/plugin/pipeline-script-sync/js/config.js" defer="defer"></script>
-      <j:set var="tracked" value="${it.changes}" />
+      <section id="review">
       <j:set var="visibleChanges" value="${it.filterChanges(tracked)}" />
       <h2>Review changes</h2>
-      <a href="#enrollment">Device enrollment</a>
+
       <form method="get" action="" class="script-sync-toolbar">
         <input type="hidden" name="status" value="${it.filter}" />
         <label for="jobFilter">Job or folder</label>
-        <input type="search" id="jobFilter" name="job" value="${it.jobFilter}" />
+        <input type="search" class="jenkins-input" placeholder="Search job or folder" id="jobFilter" name="job" value="${it.jobFilter}" />
         <button type="submit" class="jenkins-button">Search</button>
         <a href="?status=${it.filter}">Clear search</a>
       </form>
-      <p>
-        <strong>${it.actionableCount}</strong> actionable change(s),
-        ${it.totalCount} tracked in total.
-      </p>
+      <p class="script-sync-muted">Open View diff to inspect a change, then choose Apply script to this job or Dismiss.</p>
       <div class="script-sync-toolbar">
         <span>Filter:</span>
         <a class="jenkins-button ${it.filter == 'ALL' ? 'jenkins-button--primary' : ''}" href="?status=ALL${it.jobQuery}">All</a>
@@ -71,7 +82,7 @@
 
       <j:choose>
         <j:when test="${empty(visibleChanges)}">
-          <p><em>No changes match these filters.</em></p>
+          <p class="ps-empty">No changes match these filters.</p>
         </j:when>
         <j:otherwise>
           <table class="jenkins-table script-sync-table" width="100%">
@@ -108,6 +119,7 @@
           </table>
         </j:otherwise>
       </j:choose>
+      </section>
       <section class="script-sync-setup">
         <h2 id="enrollment">Device enrollment</h2>
         <p>
@@ -207,7 +219,7 @@
           </j:otherwise>
         </j:choose>
       </section>
-      <section class="script-sync-history">
+      <section class="script-sync-history" id="history">
         <h2>Version history</h2>
         <p class="script-sync-muted">
           Retained versions of applied inline scripts. Settings apply immediately and prune excess versions.
@@ -260,7 +272,7 @@
           </j:otherwise>
         </j:choose>
       </section>
-      <section class="script-sync-drift">
+      <section class="script-sync-drift" id="drift">
         <h2>Snapshots and drift</h2>
         <p class="script-sync-muted">
           Periodic snapshots record inline scripts in version history and flag jobs whose
@@ -330,6 +342,7 @@
           </j:otherwise>
         </j:choose>
       </section>
+      </div>
     </l:main-panel>
   </l:layout>
 </j:jelly>

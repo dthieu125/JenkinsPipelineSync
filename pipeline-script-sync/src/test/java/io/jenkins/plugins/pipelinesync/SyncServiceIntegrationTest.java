@@ -1,6 +1,8 @@
 package io.jenkins.plugins.pipelinesync;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 
@@ -47,6 +49,11 @@ public class SyncServiceIntegrationTest {
         assertEquals("APPLIED", pushed.getString("status"));
         assertEquals(UPDATED, SyncService.currentScript(job));
         assertEquals("APPLIED", PluginImpl.get().get(id).getStatus().name());
+        var detail = new SyncDashboard.ChangeDetail(PluginImpl.get().get(id));
+        assertTrue(detail.isDiffAvailable());
+        assertTrue(detail.getUnified().contains("-        echo 'v1'"));
+        assertTrue(detail.getUnified().contains("+        echo 'v2'"));
+        assertFalse(detail.getSideBySide().isEmpty());
         assertNull(PluginImpl.get().get(id).getOldScript());
         assertNull(PluginImpl.get().get(id).getProposedScript());
     }

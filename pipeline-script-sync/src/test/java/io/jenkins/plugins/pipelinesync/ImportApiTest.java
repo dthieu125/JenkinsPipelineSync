@@ -42,13 +42,36 @@ public class ImportApiTest {
         return wc;
     }
 
+    @Test public void agentReceivesOnlyInlineScript() throws Exception {
+        WorkflowJob job = createJob("Test_App","echo 'one'",true);
+        var agent = r.createOnlineSlave();
+        var client = admin();
+        client.getOptions().setJavaScriptEnabled(false);
+        String endpoint = "job/Test_App/pipeline-sync/exportAgent?node=";
+        var enable = new WebRequest(new URL(r.getURL(), endpoint + java.net.URLEncoder.encode(
+                agent.getNodeName(), java.nio.charset.StandardCharsets.UTF_8)),HttpMethod.POST);
+        assertEquals(200,client.getPage(enable).getWebResponse().getStatusCode());
+        var target = agent.getRootPath().child(AgentExport.destination(job));
+        assertEquals("echo 'one'",target.readToString());
+        target.write("echo 'agent'","UTF-8");
+        AgentExport.refresh(job);
+        assertEquals("echo 'one'",SyncService.currentScript(job));
+        job.setDefinition(new CpsFlowDefinition("echo 'two'",true));
+        AgentExport.refresh(job);
+        assertEquals("echo 'two'",target.readToString());
+        assertEquals(200,client.getPage(new WebRequest(new URL(r.getURL(),endpoint),HttpMethod.POST)).getWebResponse().getStatusCode());
+        job.setDefinition(new CpsFlowDefinition("echo 'three'",true));
+        AgentExport.refresh(job);
+        assertEquals("echo 'two'",target.readToString());
+    }
+
     @Test public void windowsPackageEndToEnd() throws Exception {
         org.junit.Assume.assumeTrue(java.io.File.separatorChar == '\\');
         WorkflowJob job = createJob("Test_App", "echo 'hello'", true);
         var dir = r.createTmpDir().toPath();
         var pkg = admin().getPage(new URL(r.getURL(), "job/Test_App/pipeline-sync/download")).getWebResponse();
         try (var zip = new java.util.zip.ZipInputStream(pkg.getContentAsStream())) {
-            for (String filename : java.util.List.of("client.ps1", "job.json", "setup.bat")) {
+            for (String filename : java.util.List.of("setup.ps1", "job.json")) {
                 assertEquals(filename, zip.getNextEntry().getName());
                 java.nio.file.Files.copy(zip, dir.resolve(filename));
             }
@@ -65,12 +88,14 @@ public class ImportApiTest {
                 }
                 $job = Get-Content -LiteralPath ./job.json -Raw | ConvertFrom-Json
                 if (!([uri]$job.url).IsLoopback) {throw 'Expected a test server'}
-                & ./client.ps1 -Setup
+                & ./setup.ps1
                 if ([IO.File]::ReadAllText("$PSScriptRoot/Test_App/Jenkinsfile") -ne "echo 'hello'") {throw 'Missing script'}
-                & ./Test_App/.sync/client.ps1 -Once
+                & ./Test_App/sync.ps1 -Once
+                [IO.File]::WriteAllText("$PSScriptRoot/Test_App/Jenkinsfile", "echo 'automatic'")
+                & ./Test_App/sync.ps1 -Once
                 $parameters = "parameters:`n  - type: string`n    name: VERSION`n    default: '2.0'`n    trim: true`n    description: Demo"
                 [IO.File]::WriteAllText("$PSScriptRoot/Test_App/parameters.yaml", $parameters)
-                & ./Test_App/.sync/client.ps1 -Once -Review
+                & ./Test_App/sync.ps1 -Once -Review
                 if (!(Test-Path ./Test_App/.sync/preview.diff)) {throw 'Missing preview'}
                 """;
         java.nio.file.Files.writeString(dir.resolve("exercise.ps1"), script);
@@ -82,6 +107,9 @@ public class ImportApiTest {
             assertTrue(client.waitFor(90, java.util.concurrent.TimeUnit.SECONDS));
             String log = new String(java.nio.file.Files.readAllBytes(dir.resolve("output.log")), java.nio.charset.StandardCharsets.UTF_8);
             assertEquals(log, 0, client.exitValue());
+            assertEquals(log,"echo 'automatic'",SyncService.currentScript(job));
+            assertEquals(0,PluginImpl.get().actionableCountForJob("Test_App"));
+            assertEquals(ChangeStatus.APPLIED, PluginImpl.get().listForJob("Test_App").get(0).getStatus());
             assertTrue(log, job.getConfigFile().asString().contains("VERSION"));
             assertEquals(log,"Synced",new ConnectionDashboard().getRows().get(0).getString("state"));
         } finally {
@@ -127,11 +155,12 @@ public class ImportApiTest {
         assertTrue(browser.goTo("job/Test_App/pipeline-sync/").getWebResponse().getContentAsString().contains("Download Sync Package"));
         WebResponse pkg = browser.getPage(new URL(r.getURL(), "job/Test_App/pipeline-sync/download")).getWebResponse();
         try (var zip = new java.util.zip.ZipInputStream(pkg.getContentAsStream())) {
-            assertEquals("client.ps1", zip.getNextEntry().getName());
+            assertTrue(pkg.getResponseHeaderValue("Content-Disposition").contains("Test_App.zip"));
+            assertEquals("setup.ps1", zip.getNextEntry().getName());
             assertTrue(zip.readAllBytes().length > 100);
             assertEquals("job.json", zip.getNextEntry().getName());
             assertEquals("Test_App", JSONObject.fromObject(new String(zip.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)).getString("job"));
-            assertEquals("setup.bat", zip.getNextEntry().getName());
+            assertNull(zip.getNextEntry());
         }
         body.element("check",true);
         assertEquals(1,json(postAdmin("script-sync-api/heartbeat",body)).getJSONArray("allowed").size());

@@ -101,6 +101,7 @@ public class ScriptSyncApi implements UnprotectedRootAction {
         JSONObject body = new JSONObject()
                 .element("jobFullName", job.getFullName())
                 .element("definitionType", SyncService.definitionType(job))
+                .element("administrator", actor.isAdmin())
                 .element("sandbox", SyncService.isSandbox(job))
                 .element("scriptHash", hash)
                 .element("script", script);

@@ -5,6 +5,13 @@ All notable changes to **Pipeline Script Sync** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 4.1.0
+
+- Download a ZIP named after the job and run the same PowerShell client on Windows or Linux. Use `setup.ps1` once and `sync.ps1` with optional switches in each folder.
+- New admin setups automatically push script-only edits after validation and baseline checks. Select Review explicitly to require approval. Existing client installations retain their previous behavior.
+- Review changes on the refreshed dashboard. Both review pages use **Apply script to this job**. Applied entries use retained history for side-by-side and unified comparisons, including direct pushes.
+- Administrators can export an inline Jenkinsfile to a selected Jenkins agent. The agent receives a one-way copy over the Jenkins connection. No credentials or job configuration files are exported.
+
 ## 4.0.0
 
 - Bring together job setup, the connections dashboard and the Windows client. See the Windows quick start in docs/USAGE.md.

@@ -4,7 +4,8 @@
   <l:layout title="Pipeline Sync">
     <l:main-panel>
       <link rel="stylesheet" href="${rootURL}/plugin/pipeline-script-sync/css/script-sync.css"/>
-      <h1>Pipeline Sync</h1>
+      <div class="ps-page">
+      <header class="ps-head"><div><span class="ps-kicker">Connections</span><h1>Pipeline Sync</h1></div></header>
       <p>Each row represents one job folder on one computer. An offline folder keeps its last reported state.</p>
       <j:if test="${it.administrator}">
         <p><a href="${rootURL}/manage/script-sync/">Review changes, history and device permissions</a></p>
@@ -41,8 +42,31 @@
         </tbody>
       </table>
       </div>
-      <p id="sync-empty" hidden="hidden">No matching folders. Start setup.bat or clear the filters.</p>
+      <p id="sync-empty" hidden="hidden">No matching folders. Start setup.ps1 or clear the filters.</p>
       <p>To connect a folder, open a Pipeline job and select Pipeline Sync.</p>
+      <j:if test="${it.administrator}">
+        <j:set var="exports" value="${it.agentExports}"/>
+        <section>
+          <h2>Agent exports</h2>
+          <p>One-way copies of inline Jenkinsfiles. Paths are relative to each agent's remote root.</p>
+          <j:choose>
+            <j:when test="${empty(exports)}"><p class="ps-empty">Choose an agent on a job's Pipeline Sync page to start exporting.</p></j:when>
+            <j:otherwise>
+              <table class="jenkins-table">
+                <thead><tr><th>Job</th><th>Agent</th><th>Connection</th><th>Destination</th><th>Last export (UTC)</th></tr></thead>
+                <tbody>
+                  <j:forEach var="entry" items="${exports}">
+                    <tr><td><a href="${rootURL}/${entry.url}pipeline-sync/">${entry.job}</a></td>
+                      <td>${entry.node}</td><td>${entry.connection}</td>
+                      <td><code>${entry.path}</code></td><td>${entry.time}</td></tr>
+                  </j:forEach>
+                </tbody>
+              </table>
+            </j:otherwise>
+          </j:choose>
+        </section>
+      </j:if>
+      </div>
       <script src="${rootURL}/plugin/pipeline-script-sync/js/connections.js"></script>
     </l:main-panel>
   </l:layout>

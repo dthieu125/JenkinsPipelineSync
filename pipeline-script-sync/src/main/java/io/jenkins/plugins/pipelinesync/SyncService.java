@@ -1115,7 +1115,18 @@ public final class SyncService {
                 rollbackJobScriptBestEffort(job, current);
                 return result.element("status", "ERROR").element("message", e.getMessage());
             }
+            boolean alreadyTracked = store.listActionableForJob(job.getFullName()).stream()
+                    .anyMatch(c -> newHash.equals(c.getProposedHash()));
             reconcileAfterPush(store, job, newHash);
+            if (!alreadyTracked) {
+                store.pruneOldEntries(TERMINAL_RETENTION_MS);
+                if (store.size() < MAX_TRACKED_CHANGES) {
+                    PendingChange applied = new PendingChange(job.getFullName(), "", currentHash, newHash,
+                            null, null, actorId, "Direct script update");
+                    markTerminal(applied, ChangeStatus.APPLIED);
+                    store.putNoSave(applied);
+                }
+            }
             ensureBaselineNoSave(store, job.getFullName(), current);
             ScriptVersion version = appendVersionNoSave(store, job.getFullName(), script,
                     actorId, "direct-push", skipValidation, null);
@@ -1294,6 +1305,8 @@ public final class SyncService {
                 rollbackJobScriptBestEffort(job, current);
                 return result.element("status", "ERROR").element("message", e.getMessage());
             }
+            change.setBaseHash(currentHash);
+            change.setProposedHash(mergedHash);
             markTerminal(change, ChangeStatus.APPLIED);
             store.putNoSave(change);
             reconcileAfterPush(store, job, mergedHash);

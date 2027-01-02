@@ -1,4 +1,16 @@
-# Pipeline Script Sync — kế hoạch đến 4.0.0
+# Pipeline Script Sync — kế hoạch cải tiến
+
+## 4.1.0 — phản hồi sau khi dùng 4.0.0
+
+- [x] Gói tải xuống dùng tên job. Setup và watcher dùng PowerShell, mỗi thư mục chỉ có sync.ps1.
+- [x] Cải thiện giao diện quản trị, bộ lọc, thống kê và nút Apply script to this job.
+- [x] Dựng lại diff của thay đổi đã áp dụng dựa trên phiên bản script còn trong lịch sử.
+- [x] Mặc định Auto cho admin thiết lập mới. Chỉ tự ghi khi thay đổi riêng script và hash gốc còn khớp.
+- [x] Hỗ trợ Linux bằng PowerShell 7, không lưu API token vào file trên Linux.
+- [x] Cho phép admin chọn một Jenkins agent và chỉ xuất Jenkinsfile theo một chiều.
+- [ ] Chạy thử trên Linux với pwsh và xem giao diện trên trình duyệt thật ở cả giao diện sáng và tối.
+
+## 4.0.0
 
 Mục tiêu: chọn Test_App trên Jenkins, tải gói, chọn S:\pipeline và chạy sync.bat. Giữ cấu trúc thư mục Jenkins. Mỗi liên kết gồm job, thiết bị và thư mục. Một job có thể có nhiều liên kết.
 
