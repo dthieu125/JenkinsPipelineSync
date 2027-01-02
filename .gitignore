@@ -15,6 +15,7 @@ watcher/*.token.bak-*
 
 # Local review notes (not published)
 review.md
+/docs/superpowers/
 
 # IDE / editor / OS files
 .idea/

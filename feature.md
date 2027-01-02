@@ -4,7 +4,7 @@ Phase A (onboarding + an toàn) đã được triển khai trong bản 2.0.0; Ph
 
 ## Phase A — việc còn lại trước khi release
 
-- Chạy Task 29 trong `docs/superpowers/plans/2026-12-17-pipeline-script-sync-2.0.0.md`: 16 kiểm tra thủ công trên Windows PowerShell 5.1 với Jenkins dev chạy bằng `mvn hpi:run`. Gồm enrollment wizard, code dùng một lần/hết hạn, backup config, URL sai, map thư mục đệ quy, lần chạy đầu (seed/report/skip), `-InitialPull`, revoke, config legacy Basic, token không portable sang máy/user khác, rename/delete, dashboard.
+- Thực hiện 16 kiểm tra thủ công trên Windows PowerShell 5.1 với Jenkins dev chạy bằng `mvn hpi:run`. Gồm enrollment wizard, code dùng một lần/hết hạn, backup config, URL sai, map thư mục đệ quy, lần chạy đầu (seed/report/skip), `-InitialPull`, revoke, config legacy Basic, token không portable sang máy/user khác, rename/delete, dashboard.
 - Cân nhắc đổi ngày CHANGELOG 2.0.0 từ `2026-12-17` thành ngày release thực tế.
 - Đánh giá lại cảnh báo Maven có sẵn: `java-diff-utils` được bundle nhưng chưa khai báo trong `hpi.bundledArtifacts`.
 - Có thể bổ sung test harness PowerShell (Pester) nếu muốn tự động hóa watcher/setup; hiện các phần này chỉ được kiểm tra bằng script tạm và kiểm tra thủ công.
@@ -12,7 +12,7 @@ Phase A (onboarding + an toàn) đã được triển khai trong bản 2.0.0; Ph
 
 ## Phase B — quản lý và bảo vệ script inline (đã hoàn thành trong 2.1.0)
 
-Đã triển khai theo spec/plan `docs/superpowers/specs/2026-12-22-pipeline-script-sync-2.1.0-design.md` và `docs/superpowers/plans/2026-12-22-pipeline-script-sync-2.1.0.md`, build artifact `dist/pipeline-script-sync-2.1.0.hpi` (giữ nguyên 1.0.0 và 2.0.0):
+Bản build `dist/pipeline-script-sync-2.1.0.hpi` (giữ nguyên 1.0.0 và 2.0.0):
 
 1. **Export/import toàn bộ job inline** — hoàn thành.
    - Admin REST `GET /script-sync-api/export` (paged cursor) và `POST /script-sync-api/import` (`dryRun`, `createMissing`, `skipValidation`), báo `unsupported`.
@@ -33,7 +33,7 @@ Phase A (onboarding + an toàn) đã được triển khai trong bản 2.0.0; Ph
 
 ## Phase C — mở rộng workflow và nền tảng (đã hoàn thành trong 2.2.0)
 
-Đã triển khai theo spec/plan `docs/superpowers/specs/2026-12-24-pipeline-script-sync-2.2.0-design.md` và `docs/superpowers/plans/2026-12-24-pipeline-script-sync-2.2.0.md`, build artifact `dist/pipeline-script-sync-2.2.0.hpi` (giữ nguyên 1.0.0, 2.0.0, 2.1.0):
+Bản build `dist/pipeline-script-sync-2.2.0.hpi` (giữ nguyên 1.0.0, 2.0.0, 2.1.0):
 
 1. **CLI đa nền tảng / VS Code extension** — hoàn thành.
    - `cli/scriptsync.js` Node.js >= 18 zero-dependency + wrapper `cli/bin/scriptsync` / `scriptsync.cmd`: `init`, `enroll`, `jobs`, `status`, `pull`, `push`, `diff`, `report`, `validate`, `history`, `watch`, `git-review`, `export`, `import`, `merge`, `drift`, `snapshot`; exit code 0/1/2 cho CI; state + lock + token file `0600`.
